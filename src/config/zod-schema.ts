@@ -226,6 +226,13 @@ const McpServerSchema = z
 const McpConfigSchema = z
   .object({
     servers: z.record(z.string(), McpServerSchema).optional(),
+    runtime: z
+      .object({
+        reuseByWorkspace: z.boolean().optional(),
+        idleReapMs: z.number().int().positive().optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict()
   .optional();

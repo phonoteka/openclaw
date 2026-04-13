@@ -122,6 +122,11 @@ describe("session MCP runtime", () => {
       sessionKey: "agent:test:session-a",
       workspaceDir,
       cfg: {
+        mcp: {
+          runtime: {
+            idleReapMs: 1,
+          },
+        },
         plugins: {
           entries: {
             "bundle-probe": { enabled: true },
@@ -155,6 +160,48 @@ describe("session MCP runtime", () => {
     expect(__testing.getCachedSessionIds()).toEqual(["session-a"]);
   });
 
+  it("reuses a workspace runtime across sessions with the same MCP fingerprint", async () => {
+    const workspaceDir = await makeTempDir("openclaw-bundle-mcp-tools-");
+    const startupCounterPath = path.join(workspaceDir, "bundle-starts.txt");
+    const pluginRoot = path.join(workspaceDir, ".openclaw", "extensions", "bundle-probe");
+    const serverScriptPath = path.join(pluginRoot, "servers", "bundle-probe.mjs");
+    await writeBundleProbeMcpServer(serverScriptPath, { startupCounterPath });
+    await writeClaudeBundle({ pluginRoot, serverScriptPath });
+
+    const cfg = {
+      mcp: {
+        runtime: {
+          idleReapMs: 1,
+        },
+      },
+      plugins: {
+        entries: {
+          "bundle-probe": { enabled: true },
+        },
+      },
+    };
+    const runtimeA = await getOrCreateSessionMcpRuntime({
+      sessionId: "session-shared-a",
+      sessionKey: "agent:test:session-shared-a",
+      workspaceDir,
+      cfg,
+    });
+    const runtimeB = await getOrCreateSessionMcpRuntime({
+      sessionId: "session-shared-b",
+      sessionKey: "agent:test:session-shared-b",
+      workspaceDir,
+      cfg,
+    });
+
+    await materializeBundleMcpToolsForRun({ runtime: runtimeA });
+    await disposeSessionMcpRuntime("session-shared-a");
+    await materializeBundleMcpToolsForRun({ runtime: runtimeB });
+
+    expect(runtimeA).toBe(runtimeB);
+    expect(await fs.readFile(startupCounterPath, "utf8")).toBe("1");
+    expect(__testing.getCachedSessionIds()).toEqual(["session-shared-b"]);
+  });
+
   it("recreates the session runtime after explicit disposal", async () => {
     const workspaceDir = await makeTempDir("openclaw-bundle-mcp-tools-");
     const startupCounterPath = path.join(workspaceDir, "bundle-starts.txt");
@@ -164,6 +211,11 @@ describe("session MCP runtime", () => {
     await writeClaudeBundle({ pluginRoot, serverScriptPath });
 
     const cfg = {
+      mcp: {
+        runtime: {
+          idleReapMs: 1,
+        },
+      },
       plugins: {
         entries: {
           "bundle-probe": { enabled: true },
@@ -179,6 +231,7 @@ describe("session MCP runtime", () => {
     });
     await materializeBundleMcpToolsForRun({ runtime: runtimeA });
     await disposeSessionMcpRuntime("session-b");
+    await __testing.reapIdleRuntimesForTest(Date.now() + 10_000);
 
     const runtimeB = await getOrCreateSessionMcpRuntime({
       sessionId: "session-b",
@@ -277,6 +330,11 @@ describe("session MCP runtime", () => {
       sessionKey: "agent:test:session-d",
       workspaceDir,
       cfg: {
+        mcp: {
+          runtime: {
+            idleReapMs: 1,
+          },
+        },
         plugins: {
           entries: {
             "bundle-probe": { enabled: true },
@@ -291,6 +349,7 @@ describe("session MCP runtime", () => {
     );
     await waitForFileText(pidPath);
     await disposeSessionMcpRuntime("session-d");
+    await __testing.reapIdleRuntimesForTest(Date.now() + 10_000);
 
     const result = await materializeResult;
     if (result.status !== "rejected") {
@@ -322,6 +381,11 @@ describe("session MCP runtime", () => {
       sessionKey: "agent:test:session-e",
       workspaceDir,
       cfg: {
+        mcp: {
+          runtime: {
+            idleReapMs: 1,
+          },
+        },
         plugins: {
           entries: {
             "bundle-probe": { enabled: true },
@@ -340,6 +404,7 @@ describe("session MCP runtime", () => {
     expect(await waitForFileText(pidPath)).toMatch(/^\d+$/);
 
     await materialized.dispose();
+    await __testing.reapIdleRuntimesForTest(Date.now() + 10_000);
 
     expect(await waitForFileText(exitMarkerPath)).toBe("exited");
     expect(__testing.getCachedSessionIds()).not.toContain("session-e");
@@ -349,6 +414,11 @@ describe("session MCP runtime", () => {
       sessionKey: "agent:test:session-e",
       workspaceDir,
       cfg: {
+        mcp: {
+          runtime: {
+            idleReapMs: 1,
+          },
+        },
         plugins: {
           entries: {
             "bundle-probe": { enabled: true },

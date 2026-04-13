@@ -3,6 +3,10 @@ import type { SubagentRunOutcome } from "./subagent-announce-output.js";
 import type { SubagentLifecycleEndedReason } from "./subagent-lifecycle-events.js";
 import type { SpawnSubagentMode } from "./subagent-spawn.types.js";
 
+export type SubagentAnnounceQueueStatus = "pending" | "steered" | "queued" | "none" | "dropped";
+
+export type SubagentPostEndHookStatus = "pending" | "succeeded" | "failed" | "skipped";
+
 export type SubagentRunRecord = {
   runId: string;
   childSessionKey: string;
@@ -27,7 +31,7 @@ export type SubagentRunRecord = {
   cleanupCompletedAt?: number;
   cleanupHandled?: boolean;
   suppressAnnounceReason?: "steer-restart" | "killed";
-  lifecycleStage?: "wait" | "commit-ended" | "announce" | "cleanup" | "done" | string;
+  lifecycleStage?: string;
   lifecycleError?: string;
   finalLifecycleError?: string;
   waitRetryCount?: number;
@@ -35,8 +39,24 @@ export type SubagentRunRecord = {
   scheduledWaitRetryAt?: number;
   waitRetryExhaustedAt?: number;
   waitRetryExhaustedReason?: string;
-  recoveryAction?: "reconcile_pending" | "reconciled" | "marked_error" | string;
+  recoveryAction?: string;
   expectsCompletionMessage?: boolean;
+  completionSignalStatus?: "pending" | "persisted" | "queued" | "steered" | "delivered" | "failed";
+  completionSignalAt?: number;
+  completionSignalError?: string;
+  completionSignalAttempts?: number;
+  completionSignalLastAttemptAt?: number;
+  completionSignalPath?: "runtime-event" | "session-queue" | "direct-agent" | "external-delivery";
+  announceQueueStatus?: SubagentAnnounceQueueStatus;
+  announceQueueAt?: number;
+  announceQueueError?: string;
+  postEndHookStatus?: SubagentPostEndHookStatus;
+  postEndHookAttemptedAt?: number;
+  postEndHookAttempts?: number;
+  postEndHookFailedAt?: number;
+  postEndHookNextRetryAt?: number;
+  postEndHookError?: string;
+  postEndHookRecoveryAction?: string;
   announceRetryCount?: number;
   lastAnnounceRetryAt?: number;
   endedReason?: SubagentLifecycleEndedReason;

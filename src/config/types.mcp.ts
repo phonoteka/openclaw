@@ -23,4 +23,11 @@ export type McpServerConfig = {
 export type McpConfig = {
   /** Named MCP server definitions managed by OpenClaw. */
   servers?: Record<string, McpServerConfig>;
+  /** Runtime reuse and idle cleanup for bundled MCP servers. */
+  runtime?: {
+    /** Reuse runtime processes for the same workspace and MCP config fingerprint. Default: true. */
+    reuseByWorkspace?: boolean;
+    /** Dispose cached runtimes after this many idle milliseconds. Default: 300000. */
+    idleReapMs?: number;
+  };
 };

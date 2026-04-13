@@ -101,6 +101,7 @@ vi.mock("./subagent-announce-delivery.js", () => ({
     bestEffortDeliver?: boolean;
     directIdempotencyKey?: string;
     internalEvents?: unknown;
+    expectsCompletionMessage?: boolean;
   }) => {
     const buildRequest = () => ({
       method: "agent",
@@ -122,14 +123,14 @@ vi.mock("./subagent-announce-delivery.js", () => ({
             }),
       },
     });
+    const configuredTimeoutMs = params.expectsCompletionMessage
+      ? configOverride.agents?.defaults?.subagents?.completionProbeTimeoutMs
+      : configOverride.agents?.defaults?.subagents?.announceTimeoutMs;
+    const defaultTimeoutMs = params.expectsCompletionMessage ? 5_000 : 120_000;
     const timeoutMs =
-      typeof configOverride.agents?.defaults?.subagents?.announceTimeoutMs === "number" &&
-      Number.isFinite(configOverride.agents.defaults.subagents.announceTimeoutMs)
-        ? Math.min(
-            Math.max(1, Math.floor(configOverride.agents.defaults.subagents.announceTimeoutMs)),
-            2_147_000_000,
-          )
-        : 120_000;
+      typeof configuredTimeoutMs === "number" && Number.isFinite(configuredTimeoutMs)
+        ? Math.min(Math.max(1, Math.floor(configuredTimeoutMs)), 2_147_000_000)
+        : defaultTimeoutMs;
     const retryDelaysMs =
       process.env.OPENCLAW_TEST_FAST === "1" ? [8, 16, 32] : [5_000, 10_000, 20_000];
     let retryIndex = 0;
@@ -310,7 +311,33 @@ describe("subagent announce timeout config", () => {
     const completionDirectAgentCall = findGatewayCall(
       (call) => call.method === "agent" && call.expectFinal === true,
     );
-    expect(completionDirectAgentCall?.timeoutMs).toBe(120_000);
+    expect(completionDirectAgentCall?.timeoutMs).toBe(5_000);
+  });
+
+  it("honors configured completion probe timeout for completion direct agent call", async () => {
+    configOverride = {
+      session: defaultSessionConfig,
+      agents: {
+        defaults: {
+          subagents: {
+            announceTimeoutMs: 120_000,
+            completionProbeTimeoutMs: 3_000,
+          },
+        },
+      },
+    };
+    await runAnnounceFlowForTest("run-config-completion-probe-timeout", {
+      requesterOrigin: {
+        channel: "discord",
+        to: "12345",
+      },
+      expectsCompletionMessage: true,
+    });
+
+    const completionDirectAgentCall = findGatewayCall(
+      (call) => call.method === "agent" && call.expectFinal === true,
+    );
+    expect(completionDirectAgentCall?.timeoutMs).toBe(3_000);
   });
 
   it("retries gateway timeout for externally delivered completion announces before giving up", async () => {

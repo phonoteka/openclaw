@@ -114,6 +114,7 @@ type RuntimePluginsModule = Pick<
 >;
 
 const SUBAGENT_REGISTRY_RUNTIME_SPEC = ["./subagent-registry.runtime", ".js"] as const;
+const SUBAGENT_REGISTRY_ALLOWED_RUNTIME_SPECS = ["./subagent-registry.runtime.js"] as const;
 
 let contextEngineInitPromise: Promise<ContextEngineInitModule> | null = null;
 let contextEngineRegistryPromise: Promise<ContextEngineRegistryModule> | null = null;
@@ -143,6 +144,7 @@ function loadContextEngineInitModule(): Promise<ContextEngineInitModule> {
   contextEngineInitPromise ??= importRuntimeModule<ContextEngineInitModule>(
     import.meta.url,
     SUBAGENT_REGISTRY_RUNTIME_SPEC,
+    { allowedRuntimeSpecs: SUBAGENT_REGISTRY_ALLOWED_RUNTIME_SPECS },
   );
   return contextEngineInitPromise;
 }
@@ -151,6 +153,7 @@ function loadContextEngineRegistryModule(): Promise<ContextEngineRegistryModule>
   contextEngineRegistryPromise ??= importRuntimeModule<ContextEngineRegistryModule>(
     import.meta.url,
     SUBAGENT_REGISTRY_RUNTIME_SPEC,
+    { allowedRuntimeSpecs: SUBAGENT_REGISTRY_ALLOWED_RUNTIME_SPECS },
   );
   return contextEngineRegistryPromise;
 }
@@ -159,6 +162,7 @@ function loadRuntimePluginsModule(): Promise<RuntimePluginsModule> {
   runtimePluginsPromise ??= importRuntimeModule<RuntimePluginsModule>(
     import.meta.url,
     SUBAGENT_REGISTRY_RUNTIME_SPEC,
+    { allowedRuntimeSpecs: SUBAGENT_REGISTRY_ALLOWED_RUNTIME_SPECS },
   );
   return runtimePluginsPromise;
 }

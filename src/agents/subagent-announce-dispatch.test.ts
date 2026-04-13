@@ -53,7 +53,13 @@ describe("runSubagentAnnounceDispatch", () => {
     expect(result.delivered).toBe(true);
     expect(result.path).toBe("direct");
     expect(result.phases).toEqual([
-      { phase: "queue-primary", delivered: false, path: "none", error: undefined },
+      {
+        phase: "queue-primary",
+        delivered: false,
+        path: "none",
+        queueOutcome: "none",
+        error: undefined,
+      },
       { phase: "direct-primary", delivered: true, path: "direct", error: undefined },
     ]);
   });
@@ -65,11 +71,42 @@ describe("runSubagentAnnounceDispatch", () => {
     expect(direct).not.toHaveBeenCalled();
     expect(result.path).toBe("queued");
     expect(result.phases).toEqual([
-      { phase: "queue-primary", delivered: true, path: "queued", error: undefined },
+      {
+        phase: "queue-primary",
+        delivered: true,
+        path: "queued",
+        queueOutcome: "queued",
+        error: undefined,
+      },
     ]);
   });
 
-  it("uses direct-first ordering for completion mode", async () => {
+  it("uses queue-first ordering for completion mode", async () => {
+    const queue = vi.fn(async () => "none" as const);
+    const direct = vi.fn(async () => ({ delivered: true, path: "direct" as const }));
+
+    const result = await runSubagentAnnounceDispatch({
+      expectsCompletionMessage: true,
+      queue,
+      direct,
+    });
+
+    expect(queue).toHaveBeenCalledTimes(1);
+    expect(direct).toHaveBeenCalledTimes(1);
+    expect(result.path).toBe("direct");
+    expect(result.phases).toEqual([
+      {
+        phase: "queue-primary",
+        delivered: false,
+        path: "none",
+        queueOutcome: "none",
+        error: undefined,
+      },
+      { phase: "direct-primary", delivered: true, path: "direct", error: undefined },
+    ]);
+  });
+
+  it("short-circuits completion queue when it can deliver", async () => {
     const queue = vi.fn(async () => "queued" as const);
     const direct = vi.fn(async () => ({ delivered: true, path: "direct" as const }));
 
@@ -79,16 +116,22 @@ describe("runSubagentAnnounceDispatch", () => {
       direct,
     });
 
-    expect(direct).toHaveBeenCalledTimes(1);
-    expect(queue).not.toHaveBeenCalled();
-    expect(result.path).toBe("direct");
+    expect(queue).toHaveBeenCalledTimes(1);
+    expect(direct).not.toHaveBeenCalled();
+    expect(result.path).toBe("queued");
     expect(result.phases).toEqual([
-      { phase: "direct-primary", delivered: true, path: "direct", error: undefined },
+      {
+        phase: "queue-primary",
+        delivered: true,
+        path: "queued",
+        queueOutcome: "queued",
+        error: undefined,
+      },
     ]);
   });
 
-  it("falls back to queue when completion direct send fails", async () => {
-    const queue = vi.fn(async () => "steered" as const);
+  it("falls back to direct after non-delivery completion queue result", async () => {
+    const queue = vi.fn(async () => "none" as const);
     const direct = vi.fn(async () => ({
       delivered: false,
       path: "direct" as const,
@@ -101,16 +144,22 @@ describe("runSubagentAnnounceDispatch", () => {
       direct,
     });
 
-    expect(direct).toHaveBeenCalledTimes(1);
     expect(queue).toHaveBeenCalledTimes(1);
-    expect(result.path).toBe("steered");
+    expect(direct).toHaveBeenCalledTimes(1);
+    expect(result.path).toBe("direct");
     expect(result.phases).toEqual([
+      {
+        phase: "queue-primary",
+        delivered: false,
+        path: "none",
+        queueOutcome: "none",
+        error: undefined,
+      },
       { phase: "direct-primary", delivered: false, path: "direct", error: "network" },
-      { phase: "queue-fallback", delivered: true, path: "steered", error: undefined },
     ]);
   });
 
-  it("returns direct failure when completion fallback queue cannot deliver", async () => {
+  it("returns direct failure when completion queue cannot deliver", async () => {
     const queue = vi.fn(async () => "none" as const);
     const direct = vi.fn(async () => ({
       delivered: false,
@@ -130,8 +179,84 @@ describe("runSubagentAnnounceDispatch", () => {
       error: "failed",
     });
     expect(result.phases).toEqual([
+      {
+        phase: "queue-primary",
+        delivered: false,
+        path: "none",
+        queueOutcome: "none",
+        error: undefined,
+      },
       { phase: "direct-primary", delivered: false, path: "direct", error: "failed" },
-      { phase: "queue-fallback", delivered: false, path: "none", error: undefined },
+    ]);
+  });
+
+  it("does not fall through to direct delivery when completion queue drops the new item", async () => {
+    const queue = vi.fn(async () => "dropped" as const);
+    const direct = vi.fn(async () => ({ delivered: true, path: "direct" as const }));
+
+    const result = await runSubagentAnnounceDispatch({
+      expectsCompletionMessage: true,
+      queue,
+      direct,
+    });
+
+    expect(queue).toHaveBeenCalledTimes(1);
+    expect(direct).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      delivered: false,
+      path: "none",
+      phases: [
+        {
+          phase: "queue-primary",
+          delivered: false,
+          path: "none",
+          queueOutcome: "dropped",
+          error: undefined,
+        },
+      ],
+    });
+  });
+
+  it("preserves direct failure when completion dispatch aborts before direct fallback", async () => {
+    const controller = new AbortController();
+    const queue = vi.fn(async () => "none" as const);
+    const direct = vi.fn(async () => {
+      controller.abort();
+      return {
+        delivered: false,
+        path: "direct" as const,
+        error: "direct failed before abort",
+      };
+    });
+
+    const result = await runSubagentAnnounceDispatch({
+      expectsCompletionMessage: true,
+      signal: controller.signal,
+      queue,
+      direct,
+    });
+
+    expect(queue).toHaveBeenCalledTimes(1);
+    expect(direct).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({
+      delivered: false,
+      path: "direct",
+      error: "direct failed before abort",
+    });
+    expect(result.phases).toEqual([
+      {
+        phase: "queue-primary",
+        delivered: false,
+        path: "none",
+        queueOutcome: "none",
+        error: undefined,
+      },
+      {
+        phase: "direct-primary",
+        delivered: false,
+        path: "direct",
+        error: "direct failed before abort",
+      },
     ]);
   });
 
@@ -150,44 +275,16 @@ describe("runSubagentAnnounceDispatch", () => {
     expect(result).toEqual({
       delivered: false,
       path: "none",
-      phases: [{ phase: "queue-primary", delivered: false, path: "none", error: undefined }],
+      phases: [
+        {
+          phase: "queue-primary",
+          delivered: false,
+          path: "none",
+          queueOutcome: "dropped",
+          error: undefined,
+        },
+      ],
     });
-  });
-
-  it("preserves direct failure when completion dispatch aborts before fallback queue", async () => {
-    const controller = new AbortController();
-    const queue = vi.fn(async () => "queued" as const);
-    const direct = vi.fn(async () => {
-      controller.abort();
-      return {
-        delivered: false,
-        path: "direct" as const,
-        error: "direct failed before abort",
-      };
-    });
-
-    const result = await runSubagentAnnounceDispatch({
-      expectsCompletionMessage: true,
-      signal: controller.signal,
-      queue,
-      direct,
-    });
-
-    expect(direct).toHaveBeenCalledTimes(1);
-    expect(queue).not.toHaveBeenCalled();
-    expect(result).toMatchObject({
-      delivered: false,
-      path: "direct",
-      error: "direct failed before abort",
-    });
-    expect(result.phases).toEqual([
-      {
-        phase: "direct-primary",
-        delivered: false,
-        path: "direct",
-        error: "direct failed before abort",
-      },
-    ]);
   });
 
   it("returns none immediately when signal is already aborted", async () => {

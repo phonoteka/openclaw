@@ -15,6 +15,7 @@ export type SubagentAnnounceDispatchPhaseResult = {
   phase: SubagentAnnounceDispatchPhase;
   delivered: boolean;
   path: SubagentDeliveryPath;
+  queueOutcome?: SubagentAnnounceQueueOutcome;
   error?: string;
 };
 
@@ -39,6 +40,16 @@ export function mapQueueOutcomeToDeliveryResult(
   };
 }
 
+/**
+ * Execute completion/forwarding delivery for a subagent completion event.
+ *
+ * @precondition params.queue and params.direct are callable delivery strategies.
+ * @postcondition non-completion paths keep queue-first and direct fallback.
+ * @postcondition completion paths also use queue-first first to prefer durable queue/steer delivery.
+ * @postcondition result.phases contains every delivery phase attempted before returning.
+ * @mutates none
+ * @throws none
+ */
 export async function runSubagentAnnounceDispatch(params: {
   expectsCompletionMessage: boolean;
   signal?: AbortSignal;
@@ -49,13 +60,18 @@ export async function runSubagentAnnounceDispatch(params: {
   const appendPhase = (
     phase: SubagentAnnounceDispatchPhase,
     result: SubagentAnnounceDeliveryResult,
+    queueOutcome?: SubagentAnnounceQueueOutcome,
   ) => {
-    phases.push({
+    const phaseResult: SubagentAnnounceDispatchPhaseResult = {
       phase,
       delivered: result.delivered,
       path: result.path,
       error: result.error,
-    });
+    };
+    if (queueOutcome !== undefined) {
+      phaseResult.queueOutcome = queueOutcome;
+    }
+    phases.push(phaseResult);
   };
   const withPhases = (result: SubagentAnnounceDeliveryResult): SubagentAnnounceDeliveryResult => ({
     ...result,
@@ -72,7 +88,7 @@ export async function runSubagentAnnounceDispatch(params: {
   if (!params.expectsCompletionMessage) {
     const primaryQueueOutcome = await params.queue();
     const primaryQueue = mapQueueOutcomeToDeliveryResult(primaryQueueOutcome);
-    appendPhase("queue-primary", primaryQueue);
+    appendPhase("queue-primary", primaryQueue, primaryQueueOutcome);
     if (primaryQueue.delivered) {
       return withPhases(primaryQueue);
     }
@@ -85,22 +101,24 @@ export async function runSubagentAnnounceDispatch(params: {
     return withPhases(primaryDirect);
   }
 
+  const primaryQueueOutcome = await params.queue();
+  const primaryQueue = mapQueueOutcomeToDeliveryResult(primaryQueueOutcome);
+  appendPhase("queue-primary", primaryQueue, primaryQueueOutcome);
+  if (primaryQueue.delivered) {
+    return withPhases(primaryQueue);
+  }
+  if (primaryQueueOutcome === "dropped") {
+    return withPhases(primaryQueue);
+  }
+
+  if (params.signal?.aborted) {
+    return withPhases(primaryQueue);
+  }
+
   const primaryDirect = await params.direct();
   appendPhase("direct-primary", primaryDirect);
   if (primaryDirect.delivered) {
     return withPhases(primaryDirect);
   }
-
-  if (params.signal?.aborted) {
-    return withPhases(primaryDirect);
-  }
-
-  const fallbackQueueOutcome = await params.queue();
-  const fallbackQueue = mapQueueOutcomeToDeliveryResult(fallbackQueueOutcome);
-  appendPhase("queue-fallback", fallbackQueue);
-  if (fallbackQueue.delivered) {
-    return withPhases(fallbackQueue);
-  }
-
   return withPhases(primaryDirect);
 }

@@ -72,6 +72,8 @@ describe("tsdown config", () => {
         "agents/pi-model-discovery-runtime",
         "index",
         "commands/status.summary.runtime",
+        "subagent-registry.runtime",
+        "subagent-announce.registry.runtime",
         "plugins/provider-discovery.runtime",
         "plugins/provider-runtime.runtime",
         "plugins/runtime/index",
@@ -97,6 +99,14 @@ describe("tsdown config", () => {
           : false,
       ),
     ).toBe(false);
+  });
+
+  it("emits required stable subagent runtime sidecars for startup imports", () => {
+    const distGraph = unifiedDistGraph();
+    const keys = entryKeys(distGraph ?? {});
+    expect(keys).toEqual(
+      expect.arrayContaining(["subagent-registry.runtime", "subagent-announce.registry.runtime"]),
+    );
   });
 
   it("externalizes staged bundled plugin runtime dependencies", () => {

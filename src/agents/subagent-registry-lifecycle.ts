@@ -9,6 +9,7 @@ import {
   setDetachedTaskDeliveryStatusByRunId,
 } from "../tasks/task-executor.js";
 import { normalizeDeliveryContext } from "../utils/delivery-context.js";
+import type { SubagentAnnounceDeliveryResult } from "./subagent-announce-dispatch.js";
 import {
   captureSubagentCompletionReply,
   runSubagentAnnounceFlow,
@@ -38,6 +39,10 @@ import {
   safeRemoveAttachmentsDir,
 } from "./subagent-registry-helpers.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import type {
+  SubagentAnnounceQueueStatus,
+  SubagentPostEndHookStatus,
+} from "./subagent-registry.types.js";
 
 export function createSubagentRegistryLifecycleController(params: {
   runs: Map<string, SubagentRunRecord>;
@@ -172,6 +177,183 @@ export function createSubagentRegistryLifecycleController(params: {
     return true;
   };
 
+  /**
+   * Ensures a durable completion signal is captured for completion-message subagent runs
+   * before downstream announcement delivery is attempted.
+   *
+   * @precondition entry refers to the run currently entering terminal completion flow.
+   * @postcondition if `expectsCompletionMessage` is true and no completion signal status is set,
+   * the entry gains `completionSignalStatus: "persisted"`, `completionSignalPath: "runtime-event"`,
+   * and both attempt/timestamp fields for replay-safe observability.
+   * @postcondition if `expectsCompletionMessage` is not true, no completion-signal fields are mutated.
+   * @postcondition on repeated calls after initial persistence, the signal status and path are kept stable.
+   * @mutates entry
+   * @sideeffects updates completion signal metadata in the mutable run record for durability checks.
+   */
+  const persistCompletionSignalState = (entry: SubagentRunRecord, now = Date.now()): boolean => {
+    if (entry.expectsCompletionMessage !== true) {
+      return false;
+    }
+    if (entry.completionSignalStatus != null && entry.completionSignalStatus !== "pending") {
+      return false;
+    }
+    const nextAttempt = (entry.completionSignalAttempts ?? 0) + 1;
+    entry.completionSignalAttempts = nextAttempt;
+    entry.completionSignalLastAttemptAt = now;
+    entry.completionSignalStatus = "persisted";
+    entry.completionSignalAt = now;
+    entry.completionSignalPath = "runtime-event";
+    return true;
+  };
+
+  const resolveCompletionSignalPath = (
+    result: SubagentAnnounceDeliveryResult,
+  ): SubagentRunRecord["completionSignalPath"] => {
+    if (result.path === "queued") {
+      return "session-queue";
+    }
+    if (result.path === "steered") {
+      return "session-queue";
+    }
+    if (result.path === "direct") {
+      return "direct-agent";
+    }
+    return "runtime-event";
+  };
+
+  const recordAnnounceDeliveryResult = (
+    entry: SubagentRunRecord,
+    result: SubagentAnnounceDeliveryResult,
+    now = Date.now(),
+  ): boolean => {
+    let mutated = false;
+    const queuePhase = result.phases?.find((phase) => phase.phase === "queue-primary");
+    const queueStatus = queuePhase?.queueOutcome as SubagentAnnounceQueueStatus | undefined;
+    if (queueStatus && entry.announceQueueStatus !== queueStatus) {
+      entry.announceQueueStatus = queueStatus;
+      entry.announceQueueAt = now;
+      mutated = true;
+    }
+    if (queuePhase?.error && entry.announceQueueError !== queuePhase.error) {
+      entry.announceQueueError = queuePhase.error;
+      mutated = true;
+    }
+    if (entry.expectsCompletionMessage !== true) {
+      return mutated;
+    }
+    const nextPath = resolveCompletionSignalPath(result);
+    if (entry.completionSignalPath !== nextPath) {
+      entry.completionSignalPath = nextPath;
+      mutated = true;
+    }
+    if (result.delivered) {
+      const nextStatus =
+        result.path === "queued" ? "queued" : result.path === "steered" ? "steered" : "delivered";
+      if (entry.completionSignalStatus !== nextStatus) {
+        entry.completionSignalStatus = nextStatus;
+        mutated = true;
+      }
+      if (entry.completionSignalError !== undefined) {
+        entry.completionSignalError = undefined;
+        mutated = true;
+      }
+      if (entry.completionSignalAt !== now) {
+        entry.completionSignalAt = now;
+        mutated = true;
+      }
+      return mutated;
+    }
+    if (entry.completionSignalStatus !== "failed") {
+      entry.completionSignalStatus = "failed";
+      mutated = true;
+    }
+    const nextError =
+      result.error ??
+      queuePhase?.error ??
+      (queueStatus === "dropped" ? "announce queue dropped completion signal" : undefined);
+    if (nextError && entry.completionSignalError !== nextError) {
+      entry.completionSignalError = nextError;
+      mutated = true;
+    }
+    if (entry.completionSignalAt !== now) {
+      entry.completionSignalAt = now;
+      mutated = true;
+    }
+    return mutated;
+  };
+
+  const setPostEndHookStatus = (
+    entry: SubagentRunRecord,
+    status: SubagentPostEndHookStatus,
+    options?: {
+      error?: string;
+      failedAt?: number;
+      nextRetryAt?: number;
+      recoveryAction?: string;
+      countAttempt?: boolean;
+    },
+  ): boolean => {
+    const now = Date.now();
+    let mutated = false;
+    const shouldCountAttempt = options?.countAttempt ?? status === "pending";
+    const nextAttempts = shouldCountAttempt
+      ? (entry.postEndHookAttempts ?? 0) + 1
+      : entry.postEndHookAttempts;
+    if (entry.postEndHookStatus !== status) {
+      entry.postEndHookStatus = status;
+      mutated = true;
+    }
+    if (entry.postEndHookAttemptedAt !== now) {
+      entry.postEndHookAttemptedAt = now;
+      mutated = true;
+    }
+    if (nextAttempts !== undefined && entry.postEndHookAttempts !== nextAttempts) {
+      entry.postEndHookAttempts = nextAttempts;
+      mutated = true;
+    }
+    if (options?.error !== undefined && entry.postEndHookError !== options.error) {
+      entry.postEndHookError = options.error;
+      mutated = true;
+    }
+    if (options?.failedAt !== undefined && entry.postEndHookFailedAt !== options.failedAt) {
+      entry.postEndHookFailedAt = options.failedAt;
+      mutated = true;
+    }
+    if (
+      options?.nextRetryAt !== undefined &&
+      entry.postEndHookNextRetryAt !== options.nextRetryAt
+    ) {
+      entry.postEndHookNextRetryAt = options.nextRetryAt;
+      mutated = true;
+    }
+    if (
+      options?.recoveryAction !== undefined &&
+      entry.postEndHookRecoveryAction !== options.recoveryAction
+    ) {
+      entry.postEndHookRecoveryAction = options.recoveryAction;
+      mutated = true;
+    }
+    if (status === "succeeded" || status === "skipped") {
+      if (entry.postEndHookError !== undefined) {
+        entry.postEndHookError = undefined;
+        mutated = true;
+      }
+      if (entry.postEndHookFailedAt !== undefined) {
+        entry.postEndHookFailedAt = undefined;
+        mutated = true;
+      }
+      if (entry.postEndHookNextRetryAt !== undefined) {
+        entry.postEndHookNextRetryAt = undefined;
+        mutated = true;
+      }
+      if (entry.postEndHookRecoveryAction !== undefined) {
+        entry.postEndHookRecoveryAction = undefined;
+        mutated = true;
+      }
+    }
+    return mutated;
+  };
+
   const listPendingCompletionRunsForSession = (sessionKey: string): SubagentRunRecord[] => {
     const key = sessionKey.trim();
     if (!key) {
@@ -234,18 +416,45 @@ export function createSubagentRegistryLifecycleController(params: {
     entry: SubagentRunRecord,
     reason: SubagentLifecycleEndedReason,
   ) => {
+    if (entry.expectsCompletionMessage !== true) {
+      return;
+    }
     if (
-      entry.expectsCompletionMessage === true &&
-      params.shouldEmitEndedHookForRun({
+      !params.shouldEmitEndedHookForRun({
         entry,
         reason,
       })
     ) {
+      if (setPostEndHookStatus(entry, "skipped")) {
+        params.persist();
+      }
+      return;
+    }
+    if (setPostEndHookStatus(entry, "pending")) {
+      params.persist();
+    }
+    try {
       await params.emitSubagentEndedHookForRun({
         entry,
         reason,
         sendFarewell: true,
       });
+      if (setPostEndHookStatus(entry, "succeeded")) {
+        params.persist();
+      }
+    } catch (err) {
+      const failedAt = Date.now();
+      if (
+        setPostEndHookStatus(entry, "failed", {
+          error: formatErrorMessage(err),
+          failedAt,
+          nextRetryAt: failedAt + MIN_ANNOUNCE_RETRY_DELAY_MS,
+          recoveryAction: "retry_on_resume",
+        })
+      ) {
+        params.persist();
+      }
+      throw err;
     }
   };
 
@@ -507,6 +716,11 @@ export function createSubagentRegistryLifecycleController(params: {
         params.persist();
       });
     };
+    const recordDeliveryResult = (result: SubagentAnnounceDeliveryResult) => {
+      if (recordAnnounceDeliveryResult(entry, result)) {
+        params.persist();
+      }
+    };
 
     void params
       .runSubagentAnnounceFlow({
@@ -528,6 +742,7 @@ export function createSubagentRegistryLifecycleController(params: {
         spawnMode: entry.spawnMode,
         expectsCompletionMessage: entry.expectsCompletionMessage,
         wakeOnDescendantSettle: entry.wakeOnDescendantSettle === true,
+        onDeliveryResult: recordDeliveryResult,
       })
       .then((didAnnounce) => {
         finalizeAnnounceCleanup(didAnnounce);
@@ -596,6 +811,9 @@ export function createSubagentRegistryLifecycleController(params: {
     if (await freezeRunResultAtCompletion(entry)) {
       mutated = true;
     }
+    if (persistCompletionSignalState(entry)) {
+      mutated = true;
+    }
 
     if (mutated) {
       params.persist();
@@ -636,12 +854,37 @@ export function createSubagentRegistryLifecycleController(params: {
       entry.expectsCompletionMessage === true &&
       !suppressedForSteerRestart;
     if (!shouldDeferEndedHook && shouldEmitEndedHook) {
-      await params.emitSubagentEndedHookForRun({
-        entry,
-        reason: completeParams.reason,
-        sendFarewell: completeParams.sendFarewell,
-        accountId: completeParams.accountId,
-      });
+      if (setPostEndHookStatus(entry, "pending")) {
+        params.persist();
+      }
+      try {
+        await params.emitSubagentEndedHookForRun({
+          entry,
+          reason: completeParams.reason,
+          sendFarewell: completeParams.sendFarewell,
+          accountId: completeParams.accountId,
+        });
+        if (setPostEndHookStatus(entry, "succeeded")) {
+          params.persist();
+        }
+      } catch (err) {
+        const failedAt = Date.now();
+        if (
+          setPostEndHookStatus(entry, "failed", {
+            error: formatErrorMessage(err),
+            failedAt,
+            nextRetryAt: failedAt + MIN_ANNOUNCE_RETRY_DELAY_MS,
+            recoveryAction: "retry_on_resume",
+          })
+        ) {
+          params.persist();
+        }
+        throw err;
+      }
+    } else if (!shouldEmitEndedHook && entry.expectsCompletionMessage === true) {
+      if (setPostEndHookStatus(entry, "skipped")) {
+        params.persist();
+      }
     }
 
     if (!completeParams.triggerCleanup || suppressedForSteerRestart) {

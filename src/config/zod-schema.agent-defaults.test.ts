@@ -13,6 +13,16 @@ describe("agent defaults schema", () => {
     ).not.toThrow();
   });
 
+  it("accepts subagent completionProbeTimeoutMs", () => {
+    const result = AgentDefaultsSchema.parse({
+      subagents: {
+        completionProbeTimeoutMs: 3_000,
+      },
+    })!;
+
+    expect(result.subagents?.completionProbeTimeoutMs).toBe(3_000);
+  });
+
   it("accepts videoGenerationModel", () => {
     expect(() =>
       AgentDefaultsSchema.parse({

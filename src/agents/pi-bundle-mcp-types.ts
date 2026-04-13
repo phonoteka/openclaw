@@ -55,4 +55,5 @@ export type SessionMcpRuntimeManager = {
   disposeSession: (sessionId: string) => Promise<void>;
   disposeAll: () => Promise<void>;
   listSessionIds: () => string[];
+  reapIdleForTest?: (now?: number) => Promise<void>;
 };

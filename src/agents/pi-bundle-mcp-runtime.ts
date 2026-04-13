@@ -32,6 +32,8 @@ type LoadedMcpConfig = ReturnType<typeof loadEmbeddedPiMcpConfig>;
 type ListedTool = Awaited<ReturnType<Client["listTools"]>>["tools"][number];
 
 const SESSION_MCP_RUNTIME_MANAGER_KEY = Symbol.for("openclaw.sessionMcpRuntimeManager");
+const DEFAULT_MCP_RUNTIME_IDLE_REAP_MS = 5 * 60_000;
+const MAX_MCP_RUNTIME_IDLE_REAP_MS = 24 * 60 * 60_000;
 
 function connectWithTimeout(
   client: Client,
@@ -111,6 +113,30 @@ function createDisposedError(sessionId: string): Error {
   return new Error(`bundle-mcp runtime disposed for session ${sessionId}`);
 }
 
+function resolveMcpRuntimeIdleReapMs(cfg?: OpenClawConfig): number {
+  const configured = cfg?.mcp?.runtime?.idleReapMs;
+  if (typeof configured !== "number" || !Number.isFinite(configured)) {
+    return DEFAULT_MCP_RUNTIME_IDLE_REAP_MS;
+  }
+  return Math.min(Math.max(1, Math.floor(configured)), MAX_MCP_RUNTIME_IDLE_REAP_MS);
+}
+
+function shouldReuseMcpRuntimeByWorkspace(cfg?: OpenClawConfig): boolean {
+  return cfg?.mcp?.runtime?.reuseByWorkspace !== false;
+}
+
+function createMcpRuntimeCacheKey(params: {
+  sessionId: string;
+  workspaceDir: string;
+  configFingerprint: string;
+  cfg?: OpenClawConfig;
+}): string {
+  if (!shouldReuseMcpRuntimeByWorkspace(params.cfg)) {
+    return `session:${params.sessionId}`;
+  }
+  return `workspace:${params.workspaceDir}\0${params.configFingerprint}`;
+}
+
 export function createSessionMcpRuntime(params: {
   sessionId: string;
   sessionKey?: string;
@@ -136,6 +162,7 @@ export function createSessionMcpRuntime(params: {
 
   const getCatalog = async (): Promise<McpToolCatalog> => {
     failIfDisposed();
+    lastUsedAt = Date.now();
     if (catalog) {
       return catalog;
     }
@@ -265,6 +292,7 @@ export function createSessionMcpRuntime(params: {
     },
     async callTool(serverName, toolName, input) {
       failIfDisposed();
+      lastUsedAt = Date.now();
       await getCatalog();
       const session = sessions.get(serverName);
       if (!session) {
@@ -290,7 +318,10 @@ export function createSessionMcpRuntime(params: {
 }
 
 function createSessionMcpRuntimeManager(): SessionMcpRuntimeManager {
-  const runtimesBySessionId = new Map<string, SessionMcpRuntime>();
+  const runtimesByRuntimeKey = new Map<string, SessionMcpRuntime>();
+  const runtimeKeyBySessionId = new Map<string, string>();
+  const ownerSessionIdsByRuntimeKey = new Map<string, Set<string>>();
+  const idleReapMsByRuntimeKey = new Map<string, number>();
   const sessionIdBySessionKey = new Map<string, string>();
   const createInFlight = new Map<
     string,
@@ -298,45 +329,159 @@ function createSessionMcpRuntimeManager(): SessionMcpRuntimeManager {
       promise: Promise<SessionMcpRuntime>;
       workspaceDir: string;
       configFingerprint: string;
+      idleReapMs: number;
     }
   >();
+  let reapTimer: NodeJS.Timeout | undefined;
+
+  const clearReapTimer = () => {
+    if (!reapTimer) {
+      return;
+    }
+    clearTimeout(reapTimer);
+    reapTimer = undefined;
+  };
+
+  const attachOwner = (runtimeKey: string, sessionId: string, sessionKey?: string) => {
+    runtimeKeyBySessionId.set(sessionId, runtimeKey);
+    if (sessionKey) {
+      sessionIdBySessionKey.set(sessionKey, sessionId);
+    }
+    let owners = ownerSessionIdsByRuntimeKey.get(runtimeKey);
+    if (!owners) {
+      owners = new Set();
+      ownerSessionIdsByRuntimeKey.set(runtimeKey, owners);
+    }
+    owners.add(sessionId);
+  };
+
+  const detachOwner = (sessionId: string): string | undefined => {
+    const runtimeKey = runtimeKeyBySessionId.get(sessionId);
+    runtimeKeyBySessionId.delete(sessionId);
+    for (const [sessionKey, mappedSessionId] of sessionIdBySessionKey.entries()) {
+      if (mappedSessionId === sessionId) {
+        sessionIdBySessionKey.delete(sessionKey);
+      }
+    }
+    if (!runtimeKey) {
+      return undefined;
+    }
+    const owners = ownerSessionIdsByRuntimeKey.get(runtimeKey);
+    owners?.delete(sessionId);
+    if (owners?.size === 0) {
+      ownerSessionIdsByRuntimeKey.delete(runtimeKey);
+    }
+    return runtimeKey;
+  };
+
+  const disposeRuntimeByKey = async (runtimeKey: string) => {
+    const runtime = runtimesByRuntimeKey.get(runtimeKey);
+    runtimesByRuntimeKey.delete(runtimeKey);
+    idleReapMsByRuntimeKey.delete(runtimeKey);
+    ownerSessionIdsByRuntimeKey.delete(runtimeKey);
+    for (const [sessionId, mappedRuntimeKey] of runtimeKeyBySessionId.entries()) {
+      if (mappedRuntimeKey === runtimeKey) {
+        runtimeKeyBySessionId.delete(sessionId);
+      }
+    }
+    if (runtime) {
+      await runtime.dispose();
+    }
+  };
+
+  const reapIdleRuntimes = async (now = Date.now()) => {
+    for (const [runtimeKey, runtime] of Array.from(runtimesByRuntimeKey.entries())) {
+      if ((ownerSessionIdsByRuntimeKey.get(runtimeKey)?.size ?? 0) > 0) {
+        continue;
+      }
+      const idleReapMs = idleReapMsByRuntimeKey.get(runtimeKey) ?? DEFAULT_MCP_RUNTIME_IDLE_REAP_MS;
+      if (now - runtime.lastUsedAt < idleReapMs) {
+        continue;
+      }
+      await disposeRuntimeByKey(runtimeKey);
+    }
+  };
+
+  const scheduleReap = () => {
+    clearReapTimer();
+    let nextDelayMs: number | undefined;
+    const now = Date.now();
+    for (const [runtimeKey, runtime] of runtimesByRuntimeKey.entries()) {
+      if ((ownerSessionIdsByRuntimeKey.get(runtimeKey)?.size ?? 0) > 0) {
+        continue;
+      }
+      const idleReapMs = idleReapMsByRuntimeKey.get(runtimeKey) ?? DEFAULT_MCP_RUNTIME_IDLE_REAP_MS;
+      const remainingMs = Math.max(1, idleReapMs - (now - runtime.lastUsedAt));
+      nextDelayMs = nextDelayMs == null ? remainingMs : Math.min(nextDelayMs, remainingMs);
+    }
+    if (nextDelayMs == null) {
+      return;
+    }
+    reapTimer = setTimeout(() => {
+      reapTimer = undefined;
+      void reapIdleRuntimes().finally(scheduleReap);
+    }, nextDelayMs);
+    reapTimer.unref?.();
+  };
 
   return {
     async getOrCreate(params) {
       if (params.sessionKey) {
         sessionIdBySessionKey.set(params.sessionKey, params.sessionId);
       }
+      await reapIdleRuntimes();
       const { fingerprint: nextFingerprint } = loadSessionMcpConfig({
         workspaceDir: params.workspaceDir,
         cfg: params.cfg,
         logDiagnostics: false,
       });
-      const existing = runtimesBySessionId.get(params.sessionId);
+      const runtimeKey = createMcpRuntimeCacheKey({
+        sessionId: params.sessionId,
+        workspaceDir: params.workspaceDir,
+        configFingerprint: nextFingerprint,
+        cfg: params.cfg,
+      });
+      const idleReapMs = resolveMcpRuntimeIdleReapMs(params.cfg);
+      const previousRuntimeKey = runtimeKeyBySessionId.get(params.sessionId);
+      if (previousRuntimeKey && previousRuntimeKey !== runtimeKey) {
+        detachOwner(params.sessionId);
+        if ((ownerSessionIdsByRuntimeKey.get(previousRuntimeKey)?.size ?? 0) === 0) {
+          await disposeRuntimeByKey(previousRuntimeKey);
+        }
+      }
+      const existing = runtimesByRuntimeKey.get(runtimeKey);
       if (existing) {
         if (
           existing.workspaceDir !== params.workspaceDir ||
           existing.configFingerprint !== nextFingerprint
         ) {
-          runtimesBySessionId.delete(params.sessionId);
-          await existing.dispose();
+          await disposeRuntimeByKey(runtimeKey);
         } else {
           existing.markUsed();
+          idleReapMsByRuntimeKey.set(runtimeKey, idleReapMs);
+          attachOwner(runtimeKey, params.sessionId, params.sessionKey);
+          scheduleReap();
           return existing;
         }
       }
-      const inFlight = createInFlight.get(params.sessionId);
+      const inFlight = createInFlight.get(runtimeKey);
       if (inFlight) {
         if (
           inFlight.workspaceDir === params.workspaceDir &&
           inFlight.configFingerprint === nextFingerprint
         ) {
-          return inFlight.promise;
+          attachOwner(runtimeKey, params.sessionId, params.sessionKey);
+          const runtime = await inFlight.promise;
+          runtime.markUsed();
+          idleReapMsByRuntimeKey.set(runtimeKey, idleReapMs);
+          scheduleReap();
+          return runtime;
         }
-        createInFlight.delete(params.sessionId);
+        createInFlight.delete(runtimeKey);
         const staleRuntime = await inFlight.promise.catch(() => undefined);
-        runtimesBySessionId.delete(params.sessionId);
         await staleRuntime?.dispose();
       }
+      attachOwner(runtimeKey, params.sessionId, params.sessionKey);
       const created = Promise.resolve(
         createSessionMcpRuntime({
           sessionId: params.sessionId,
@@ -346,18 +491,26 @@ function createSessionMcpRuntimeManager(): SessionMcpRuntimeManager {
         }),
       ).then((runtime) => {
         runtime.markUsed();
-        runtimesBySessionId.set(params.sessionId, runtime);
+        runtimesByRuntimeKey.set(runtimeKey, runtime);
+        idleReapMsByRuntimeKey.set(runtimeKey, idleReapMs);
+        scheduleReap();
         return runtime;
       });
-      createInFlight.set(params.sessionId, {
+      createInFlight.set(runtimeKey, {
         promise: created,
         workspaceDir: params.workspaceDir,
         configFingerprint: nextFingerprint,
+        idleReapMs,
       });
       try {
         return await created;
+      } catch (error) {
+        if (runtimeKeyBySessionId.get(params.sessionId) === runtimeKey) {
+          detachOwner(params.sessionId);
+        }
+        throw error;
       } finally {
-        createInFlight.delete(params.sessionId);
+        createInFlight.delete(runtimeKey);
       }
     },
     bindSessionKey(sessionKey, sessionId) {
@@ -367,33 +520,29 @@ function createSessionMcpRuntimeManager(): SessionMcpRuntimeManager {
       return sessionIdBySessionKey.get(sessionKey);
     },
     async disposeSession(sessionId) {
-      const inFlight = createInFlight.get(sessionId);
-      createInFlight.delete(sessionId);
-      let runtime = runtimesBySessionId.get(sessionId);
-      if (!runtime && inFlight) {
-        runtime = await inFlight.promise.catch(() => undefined);
-      }
-      runtimesBySessionId.delete(sessionId);
-      if (!runtime) {
-        for (const [sessionKey, mappedSessionId] of sessionIdBySessionKey.entries()) {
-          if (mappedSessionId === sessionId) {
-            sessionIdBySessionKey.delete(sessionKey);
-          }
-        }
+      const runtimeKey = detachOwner(sessionId);
+      if (!runtimeKey) {
         return;
       }
-      for (const [sessionKey, mappedSessionId] of sessionIdBySessionKey.entries()) {
-        if (mappedSessionId === sessionId) {
-          sessionIdBySessionKey.delete(sessionKey);
-        }
+      if ((ownerSessionIdsByRuntimeKey.get(runtimeKey)?.size ?? 0) > 0) {
+        scheduleReap();
+        return;
       }
-      await runtime.dispose();
+      const runtime = runtimesByRuntimeKey.get(runtimeKey);
+      if (runtime) {
+        runtime.markUsed();
+      }
+      scheduleReap();
     },
     async disposeAll() {
+      clearReapTimer();
       const inFlightRuntimes = Array.from(createInFlight.values());
       createInFlight.clear();
-      const runtimes = Array.from(runtimesBySessionId.values());
-      runtimesBySessionId.clear();
+      const runtimes = Array.from(runtimesByRuntimeKey.values());
+      runtimesByRuntimeKey.clear();
+      runtimeKeyBySessionId.clear();
+      ownerSessionIdsByRuntimeKey.clear();
+      idleReapMsByRuntimeKey.clear();
       sessionIdBySessionKey.clear();
       const lateRuntimes = await Promise.all(
         inFlightRuntimes.map(async ({ promise }) => await promise.catch(() => undefined)),
@@ -407,7 +556,11 @@ function createSessionMcpRuntimeManager(): SessionMcpRuntimeManager {
       await Promise.allSettled(Array.from(allRuntimes, (runtime) => runtime.dispose()));
     },
     listSessionIds() {
-      return Array.from(runtimesBySessionId.keys());
+      return Array.from(runtimeKeyBySessionId.keys());
+    },
+    async reapIdleForTest(now?: number) {
+      await reapIdleRuntimes(now);
+      scheduleReap();
     },
   };
 }
@@ -439,5 +592,8 @@ export const __testing = {
   },
   getCachedSessionIds() {
     return getSessionMcpRuntimeManager().listSessionIds();
+  },
+  async reapIdleRuntimesForTest(now?: number) {
+    await getSessionMcpRuntimeManager().reapIdleForTest?.(now);
   },
 };

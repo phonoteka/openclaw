@@ -4963,6 +4963,11 @@ export const GENERATED_BASE_CONFIG_SCHEMA: BaseConfigSchemaResponse = {
                     exclusiveMinimum: 0,
                     maximum: 9007199254740991,
                   },
+                  completionProbeTimeoutMs: {
+                    type: "integer",
+                    exclusiveMinimum: 0,
+                    maximum: 9007199254740991,
+                  },
                   requireAgentId: {
                     type: "boolean",
                   },
@@ -22080,6 +22085,20 @@ export const GENERATED_BASE_CONFIG_SCHEMA: BaseConfigSchemaResponse = {
             title: "MCP Servers",
             description:
               "Named MCP server definitions. OpenClaw stores them in its own config and runtime adapters decide which transports are supported at execution time.",
+          },
+          runtime: {
+            type: "object",
+            properties: {
+              reuseByWorkspace: {
+                type: "boolean",
+              },
+              idleReapMs: {
+                type: "integer",
+                exclusiveMinimum: 0,
+                maximum: 9007199254740991,
+              },
+            },
+            additionalProperties: false,
           },
         },
         additionalProperties: false,

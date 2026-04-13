@@ -44,6 +44,7 @@ import type { SpawnSubagentMode } from "./subagent-spawn.types.js";
 export { resolveAnnounceOrigin } from "./subagent-announce-origin.js";
 
 const DEFAULT_SUBAGENT_ANNOUNCE_TIMEOUT_MS = 120_000;
+const DEFAULT_SUBAGENT_COMPLETION_PROBE_TIMEOUT_MS = 5_000;
 const MAX_TIMER_SAFE_TIMEOUT_MS = 2_147_000_000;
 
 type SubagentAnnounceDeliveryDeps = {
@@ -69,6 +70,14 @@ export function resolveSubagentAnnounceTimeoutMs(cfg: OpenClawConfig): number {
   const configured = cfg.agents?.defaults?.subagents?.announceTimeoutMs;
   if (typeof configured !== "number" || !Number.isFinite(configured)) {
     return DEFAULT_SUBAGENT_ANNOUNCE_TIMEOUT_MS;
+  }
+  return Math.min(Math.max(1, Math.floor(configured)), MAX_TIMER_SAFE_TIMEOUT_MS);
+}
+
+export function resolveSubagentCompletionProbeTimeoutMs(cfg: OpenClawConfig): number {
+  const configured = cfg.agents?.defaults?.subagents?.completionProbeTimeoutMs;
+  if (typeof configured !== "number" || !Number.isFinite(configured)) {
+    return DEFAULT_SUBAGENT_COMPLETION_PROBE_TIMEOUT_MS;
   }
   return Math.min(Math.max(1, Math.floor(configured)), MAX_TIMER_SAFE_TIMEOUT_MS);
 }
@@ -421,7 +430,9 @@ async function sendSubagentAnnounceDirectly(params: {
     };
   }
   const cfg = subagentAnnounceDeliveryDeps.loadConfig();
-  const announceTimeoutMs = resolveSubagentAnnounceTimeoutMs(cfg);
+  const announceTimeoutMs = params.expectsCompletionMessage
+    ? resolveSubagentCompletionProbeTimeoutMs(cfg)
+    : resolveSubagentAnnounceTimeoutMs(cfg);
   const canonicalRequesterSessionKey = resolveRequesterStoreKey(
     cfg,
     params.targetRequesterSessionKey,

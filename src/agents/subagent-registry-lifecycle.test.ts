@@ -63,6 +63,7 @@ vi.mock("./subagent-registry-cleanup.js", () => ({
 }));
 
 vi.mock("./subagent-registry-completion.js", () => ({
+  normalizeTerminalSubagentRunState: () => false,
   runOutcomesEqual: (left: unknown, right: unknown) =>
     JSON.stringify(left) === JSON.stringify(right),
 }));
