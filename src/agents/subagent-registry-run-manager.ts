@@ -13,9 +13,15 @@ import {
   SUBAGENT_ENDED_REASON_COMPLETE,
   SUBAGENT_ENDED_REASON_ERROR,
   SUBAGENT_ENDED_REASON_KILLED,
+  SUBAGENT_ENDED_REASON_TIMEOUT,
+  SUBAGENT_ENDED_REASON_WAIT_RETRY_EXHAUSTED,
   type SubagentLifecycleEndedReason,
 } from "./subagent-lifecycle-events.js";
-import { emitSubagentEndedHookOnce, runOutcomesEqual } from "./subagent-registry-completion.js";
+import {
+  emitSubagentEndedHookOnce,
+  normalizeTerminalSubagentRunState,
+  runOutcomesEqual,
+} from "./subagent-registry-completion.js";
 import {
   getSubagentSessionRuntimeMs,
   getSubagentSessionStartedAt,
@@ -26,6 +32,8 @@ import {
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
 const log = createSubsystemLogger("agents/subagent-registry");
+const SUBAGENT_WAIT_RETRY_DELAYS_MS = [2_000, 5_000, 15_000, 30_000, 60_000] as const;
+const SUBAGENT_LIFECYCLE_ERROR_MAX_CHARS = 4_000;
 
 function shouldDeleteAttachments(entry: SubagentRunRecord) {
   return entry.cleanup === "delete" || !entry.retainAttachmentsOnKeep;
@@ -72,6 +80,140 @@ export function createSubagentRunManager(params: {
     triggerCleanup: boolean;
   }): Promise<void>;
 }) {
+  const pendingWaitWatcherRetryByRunId = new Map<
+    string,
+    { timer: ReturnType<typeof setTimeout>; retryCount: number }
+  >();
+
+  const clearScheduledWaitWatcherRetry = (runId: string) => {
+    const pending = pendingWaitWatcherRetryByRunId.get(runId);
+    if (!pending) {
+      return;
+    }
+    clearTimeout(pending.timer);
+    pendingWaitWatcherRetryByRunId.delete(runId);
+  };
+
+  const isTerminalRun = (entry: SubagentRunRecord | undefined) =>
+    typeof entry?.endedAt === "number" && entry.outcome !== undefined;
+
+  const normalizeLifecycleError = (error: unknown): string => {
+    let text: string;
+    if (typeof error === "string") {
+      text = error;
+    } else if (error instanceof Error) {
+      text = error.stack?.trim() || error.message || String(error);
+    } else {
+      try {
+        text = JSON.stringify(error);
+      } catch {
+        text = String(error);
+      }
+    }
+    return text.length <= SUBAGENT_LIFECYCLE_ERROR_MAX_CHARS
+      ? text
+      : `${text.slice(0, SUBAGENT_LIFECYCLE_ERROR_MAX_CHARS)}...[truncated]`;
+  };
+
+  const recordWaitWatcherFailure = (entry: SubagentRunRecord, error: unknown): string => {
+    const detail = normalizeLifecycleError(error);
+    entry.lifecycleStage = "wait";
+    entry.lifecycleError = detail;
+    params.persist();
+    log.warn("Subagent lifecycle wait failed", {
+      runId: entry.runId,
+      childSessionKey: entry.childSessionKey,
+      error: detail,
+    });
+    return detail;
+  };
+
+  const resolveWaitRetryDelayMs = (retryCount: number): number => {
+    const index = Math.max(0, Math.min(retryCount - 1, SUBAGENT_WAIT_RETRY_DELAYS_MS.length - 1));
+    return SUBAGENT_WAIT_RETRY_DELAYS_MS[index];
+  };
+
+  const finalizeWaitWatcherExhaustedRun = async (
+    runId: string,
+    entry: SubagentRunRecord,
+    retryCount: number,
+  ) => {
+    clearScheduledWaitWatcherRetry(runId);
+    params.clearPendingLifecycleError(runId);
+    params.resumedRuns.delete(runId);
+    const exhaustedAt = Date.now();
+    const exhaustedReason = entry.lifecycleError?.trim()
+      ? `agent.wait watcher retry exhausted after ${retryCount} attempts: ${entry.lifecycleError.trim()}`
+      : `agent.wait watcher retry exhausted after ${retryCount} attempts`;
+    entry.waitRetryExhaustedAt = exhaustedAt;
+    entry.waitRetryExhaustedReason = exhaustedReason;
+    entry.recoveryAction = "marked_error";
+    params.persist();
+    log.warn("Subagent wait watcher retry exhausted; marking terminal", {
+      runId,
+      childSessionKey: entry.childSessionKey,
+      controllerSessionKey: entry.controllerSessionKey,
+      retryCount,
+      recoveryAction: entry.recoveryAction,
+    });
+    await params.completeSubagentRun({
+      runId,
+      endedAt: exhaustedAt,
+      outcome: { status: "error", error: "wait-retry-exhausted" },
+      reason: SUBAGENT_ENDED_REASON_WAIT_RETRY_EXHAUSTED,
+      sendFarewell: true,
+      accountId: entry.requesterOrigin?.accountId,
+      triggerCleanup: true,
+    });
+  };
+
+  const scheduleWaitWatcherRetry = (runId: string, entry: SubagentRunRecord): boolean => {
+    if (isTerminalRun(entry)) {
+      return false;
+    }
+    clearScheduledWaitWatcherRetry(runId);
+    const nextRetryCount = (entry.waitRetryCount ?? 0) + 1;
+    const retryStartedAt = Date.now();
+    entry.waitRetryCount = nextRetryCount;
+    entry.lastWaitRetryAt = retryStartedAt;
+    if (nextRetryCount > SUBAGENT_WAIT_RETRY_DELAYS_MS.length) {
+      entry.scheduledWaitRetryAt = undefined;
+      params.persist();
+      void finalizeWaitWatcherExhaustedRun(runId, entry, SUBAGENT_WAIT_RETRY_DELAYS_MS.length);
+      return false;
+    }
+    const delayMs = resolveWaitRetryDelayMs(nextRetryCount);
+    entry.scheduledWaitRetryAt = retryStartedAt + delayMs;
+    params.persist();
+    log.warn("Rearming subagent wait watcher", {
+      runId,
+      childSessionKey: entry.childSessionKey,
+      retry: nextRetryCount,
+      delayMs,
+      reason: entry.lifecycleError,
+    });
+    const timer = setTimeout(() => {
+      const pending = pendingWaitWatcherRetryByRunId.get(runId);
+      if (!pending || pending.timer !== timer) {
+        return;
+      }
+      pendingWaitWatcherRetryByRunId.delete(runId);
+      params.resumedRuns.delete(runId);
+      const current = params.runs.get(runId);
+      if (!current || isTerminalRun(current)) {
+        return;
+      }
+      if (current.scheduledWaitRetryAt !== undefined) {
+        current.scheduledWaitRetryAt = undefined;
+        params.persist();
+      }
+      params.resumeSubagentRun(runId);
+    }, delayMs);
+    timer.unref?.();
+    pendingWaitWatcherRetryByRunId.set(runId, { timer, retryCount: nextRetryCount });
+    return true;
+  };
+
   const waitForSubagentCompletion = async (runId: string, waitTimeoutMs: number) => {
     try {
       const wait = await waitForAgentRun({
@@ -86,6 +228,7 @@ export function createSubagentRunManager(params: {
       if (wait.status === "pending") {
         return;
       }
+      clearScheduledWaitWatcherRetry(runId);
       let mutated = false;
       if (typeof wait.startedAt === "number") {
         entry.startedAt = wait.startedAt;
@@ -95,7 +238,12 @@ export function createSubagentRunManager(params: {
         mutated = true;
       }
       if (typeof wait.endedAt === "number") {
-        entry.endedAt = wait.endedAt;
+        entry.endedAt =
+          typeof entry.startedAt === "number" &&
+          Number.isFinite(entry.startedAt) &&
+          wait.endedAt < entry.startedAt
+            ? entry.startedAt
+            : wait.endedAt;
         mutated = true;
       }
       if (!entry.endedAt) {
@@ -113,6 +261,9 @@ export function createSubagentRunManager(params: {
         entry.outcome = outcome;
         mutated = true;
       }
+      if (normalizeTerminalSubagentRunState(entry)) {
+        mutated = true;
+      }
       if (mutated) {
         params.persist();
       }
@@ -121,13 +272,27 @@ export function createSubagentRunManager(params: {
         endedAt: entry.endedAt,
         outcome,
         reason:
-          wait.status === "error" ? SUBAGENT_ENDED_REASON_ERROR : SUBAGENT_ENDED_REASON_COMPLETE,
+          wait.status === "error"
+            ? SUBAGENT_ENDED_REASON_ERROR
+            : wait.status === "timeout"
+              ? SUBAGENT_ENDED_REASON_TIMEOUT
+              : SUBAGENT_ENDED_REASON_COMPLETE,
         sendFarewell: true,
         accountId: entry.requesterOrigin?.accountId,
         triggerCleanup: true,
       });
-    } catch {
-      // ignore
+    } catch (err) {
+      const entry = params.runs.get(runId);
+      if (!entry) {
+        log.warn("Subagent lifecycle wait failed for missing run", { runId, err });
+        return;
+      }
+      recordWaitWatcherFailure(entry, err);
+      if (isTerminalRun(entry)) {
+        return;
+      }
+      params.resumedRuns.delete(runId);
+      scheduleWaitWatcherRetry(runId, entry);
     }
   };
 
@@ -192,6 +357,7 @@ export function createSubagentRunManager(params: {
 
     if (previousRunId !== nextRunId) {
       params.clearPendingLifecycleError(previousRunId);
+      clearScheduledWaitWatcherRetry(previousRunId);
       if (shouldDeleteAttachments(source)) {
         void safeRemoveAttachmentsDir(source);
       }
@@ -243,6 +409,15 @@ export function createSubagentRunManager(params: {
       suppressAnnounceReason: undefined,
       announceRetryCount: undefined,
       lastAnnounceRetryAt: undefined,
+      lifecycleStage: undefined,
+      lifecycleError: undefined,
+      finalLifecycleError: undefined,
+      waitRetryCount: undefined,
+      lastWaitRetryAt: undefined,
+      scheduledWaitRetryAt: undefined,
+      waitRetryExhaustedAt: undefined,
+      waitRetryExhaustedReason: undefined,
+      recoveryAction: undefined,
       spawnMode,
       archiveAtMs,
       runTimeoutSeconds,
@@ -356,6 +531,7 @@ export function createSubagentRunManager(params: {
 
   const releaseSubagentRun = (runId: string) => {
     params.clearPendingLifecycleError(runId);
+    clearScheduledWaitWatcherRetry(runId);
     const entry = params.runs.get(runId);
     if (entry) {
       if (shouldDeleteAttachments(entry)) {
@@ -402,6 +578,7 @@ export function createSubagentRunManager(params: {
     const entriesByChildSessionKey = new Map<string, SubagentRunRecord>();
     for (const runId of runIds) {
       params.clearPendingLifecycleError(runId);
+      clearScheduledWaitWatcherRetry(runId);
       const entry = params.runs.get(runId);
       if (!entry) {
         continue;
@@ -415,6 +592,10 @@ export function createSubagentRunManager(params: {
       entry.cleanupHandled = true;
       entry.cleanupCompletedAt = now;
       entry.suppressAnnounceReason = "killed";
+      normalizeTerminalSubagentRunState(entry, {
+        lifecycleStage: "cleanup",
+        forceLifecycleStage: true,
+      });
       if (!entriesByChildSessionKey.has(entry.childSessionKey)) {
         entriesByChildSessionKey.set(entry.childSessionKey, entry);
       }

@@ -158,8 +158,9 @@ export function createTelegramBot(opts: TelegramBotOptions): TelegramBotInstance
     ? asTelegramCompatFetch(asTelegramClientFetch(telegramTransport.fetch))
     : undefined;
 
-  // Wrap fetch so polling requests cannot hang indefinitely on a wedged network path,
-  // and so shutdown still aborts in-flight Telegram API requests immediately.
+  // Wrap fetch so polling requests cannot hang indefinitely on a wedged network path.
+  // Polling-cycle shutdown must not abort outbound Bot API calls such as sendMessage,
+  // otherwise a polling watchdog restart can truncate an in-flight reply.
   let finalFetch: TelegramCompatFetch | undefined = shouldProvideFetch ? fetchForClient : undefined;
   if (finalFetch || opts.fetchAbortSignal) {
     const baseFetch = finalFetch ?? asTelegramCompatFetch(asTelegramClientFetch(globalThis.fetch));
@@ -172,13 +173,14 @@ export function createTelegramBot(opts: TelegramBotOptions): TelegramBotInstance
     finalFetch = (input: TelegramFetchInput, init?: TelegramFetchInit) => {
       const controller = new AbortController();
       const abortWith = (signal: AbortSignal) => controller.abort(signal.reason);
-      const shutdownSignal = opts.fetchAbortSignal;
+      const method = extractTelegramApiMethod(input);
+      const shouldAbortWithPollingCycle = method === "getupdates";
+      const shutdownSignal = shouldAbortWithPollingCycle ? opts.fetchAbortSignal : undefined;
       const onShutdown = () => {
         if (shutdownSignal) {
           abortWith(shutdownSignal);
         }
       };
-      const method = extractTelegramApiMethod(input);
       const requestTimeoutMs = resolveTelegramRequestTimeoutMs(method);
       let requestTimeout: ReturnType<typeof setTimeout> | undefined;
       let onRequestAbort: (() => void) | undefined;

@@ -8,6 +8,8 @@ export type SubagentLifecycleTargetKind =
 export const SUBAGENT_ENDED_REASON_COMPLETE = "subagent-complete" as const;
 export const SUBAGENT_ENDED_REASON_ERROR = "subagent-error" as const;
 export const SUBAGENT_ENDED_REASON_KILLED = "subagent-killed" as const;
+export const SUBAGENT_ENDED_REASON_TIMEOUT = "subagent-timeout" as const;
+export const SUBAGENT_ENDED_REASON_WAIT_RETRY_EXHAUSTED = "subagent-wait-retry-exhausted" as const;
 export const SUBAGENT_ENDED_REASON_SESSION_RESET = "session-reset" as const;
 export const SUBAGENT_ENDED_REASON_SESSION_DELETE = "session-delete" as const;
 
@@ -15,6 +17,8 @@ export type SubagentLifecycleEndedReason =
   | typeof SUBAGENT_ENDED_REASON_COMPLETE
   | typeof SUBAGENT_ENDED_REASON_ERROR
   | typeof SUBAGENT_ENDED_REASON_KILLED
+  | typeof SUBAGENT_ENDED_REASON_TIMEOUT
+  | typeof SUBAGENT_ENDED_REASON_WAIT_RETRY_EXHAUSTED
   | typeof SUBAGENT_ENDED_REASON_SESSION_RESET
   | typeof SUBAGENT_ENDED_REASON_SESSION_DELETE;
 

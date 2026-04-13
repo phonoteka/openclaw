@@ -4,6 +4,11 @@ import {
   SUBAGENT_ENDED_OUTCOME_ERROR,
   SUBAGENT_ENDED_OUTCOME_OK,
   SUBAGENT_ENDED_OUTCOME_TIMEOUT,
+  SUBAGENT_ENDED_REASON_COMPLETE,
+  SUBAGENT_ENDED_REASON_ERROR,
+  SUBAGENT_ENDED_REASON_KILLED,
+  SUBAGENT_ENDED_REASON_TIMEOUT,
+  SUBAGENT_ENDED_REASON_WAIT_RETRY_EXHAUSTED,
   SUBAGENT_TARGET_KIND_SUBAGENT,
   type SubagentLifecycleEndedOutcome,
   type SubagentLifecycleEndedReason,
@@ -39,6 +44,89 @@ export function resolveLifecycleOutcomeFromRunOutcome(
     return SUBAGENT_ENDED_OUTCOME_TIMEOUT;
   }
   return SUBAGENT_ENDED_OUTCOME_OK;
+}
+
+function isKilledSubagentOutcome(entry: SubagentRunRecord): boolean {
+  if (
+    entry.endedReason === SUBAGENT_ENDED_REASON_KILLED ||
+    entry.suppressAnnounceReason === "killed"
+  ) {
+    return true;
+  }
+  if (entry.outcome?.status !== "error") {
+    return false;
+  }
+  return (
+    typeof entry.outcome.error === "string" && entry.outcome.error.trim().toLowerCase() === "killed"
+  );
+}
+
+export function resolveNormalizedTerminalEndedReason(
+  entry: Pick<SubagentRunRecord, "endedReason" | "outcome" | "suppressAnnounceReason">,
+): SubagentLifecycleEndedReason | undefined {
+  const status = entry.outcome?.status;
+  if (status === "ok") {
+    return SUBAGENT_ENDED_REASON_COMPLETE;
+  }
+  if (status === "timeout") {
+    return SUBAGENT_ENDED_REASON_TIMEOUT;
+  }
+  if (status === "error") {
+    if (isKilledSubagentOutcome(entry as SubagentRunRecord)) {
+      return SUBAGENT_ENDED_REASON_KILLED;
+    }
+    if (entry.endedReason === SUBAGENT_ENDED_REASON_WAIT_RETRY_EXHAUSTED) {
+      return SUBAGENT_ENDED_REASON_WAIT_RETRY_EXHAUSTED;
+    }
+    return SUBAGENT_ENDED_REASON_ERROR;
+  }
+  return entry.endedReason;
+}
+
+export function normalizeTerminalSubagentRunState(
+  entry: SubagentRunRecord,
+  options: {
+    lifecycleStage?: string;
+    forceLifecycleStage?: boolean;
+  } = {},
+): boolean {
+  let mutated = false;
+  const normalizedReason = resolveNormalizedTerminalEndedReason(entry);
+  if (normalizedReason && entry.endedReason !== normalizedReason) {
+    entry.endedReason = normalizedReason;
+    mutated = true;
+  }
+  if (entry.waitRetryCount !== undefined) {
+    entry.waitRetryCount = undefined;
+    mutated = true;
+  }
+  if (entry.lastWaitRetryAt !== undefined) {
+    entry.lastWaitRetryAt = undefined;
+    mutated = true;
+  }
+  if (entry.scheduledWaitRetryAt !== undefined) {
+    entry.scheduledWaitRetryAt = undefined;
+    mutated = true;
+  }
+  if (entry.lifecycleError !== undefined) {
+    if (entry.finalLifecycleError !== entry.lifecycleError) {
+      entry.finalLifecycleError = entry.lifecycleError;
+    }
+    entry.lifecycleError = undefined;
+    mutated = true;
+  }
+  const terminalStage = options.lifecycleStage ?? "commit-ended";
+  if (
+    options.forceLifecycleStage === true ||
+    entry.lifecycleStage === undefined ||
+    entry.lifecycleStage === "wait"
+  ) {
+    if (entry.lifecycleStage !== terminalStage) {
+      entry.lifecycleStage = terminalStage;
+      mutated = true;
+    }
+  }
+  return mutated;
 }
 
 export async function emitSubagentEndedHookOnce(params: {

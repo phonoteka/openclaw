@@ -27,6 +27,15 @@ export type SubagentRunRecord = {
   cleanupCompletedAt?: number;
   cleanupHandled?: boolean;
   suppressAnnounceReason?: "steer-restart" | "killed";
+  lifecycleStage?: "wait" | "commit-ended" | "announce" | "cleanup" | "done" | string;
+  lifecycleError?: string;
+  finalLifecycleError?: string;
+  waitRetryCount?: number;
+  lastWaitRetryAt?: number;
+  scheduledWaitRetryAt?: number;
+  waitRetryExhaustedAt?: number;
+  waitRetryExhaustedReason?: string;
+  recoveryAction?: "reconcile_pending" | "reconciled" | "marked_error" | string;
   expectsCompletionMessage?: boolean;
   announceRetryCount?: number;
   lastAnnounceRetryAt?: number;

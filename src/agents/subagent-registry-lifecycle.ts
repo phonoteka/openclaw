@@ -22,7 +22,10 @@ import {
   resolveCleanupCompletionReason,
   resolveDeferredCleanupDecision,
 } from "./subagent-registry-cleanup.js";
-import { runOutcomesEqual } from "./subagent-registry-completion.js";
+import {
+  normalizeTerminalSubagentRunState,
+  runOutcomesEqual,
+} from "./subagent-registry-completion.js";
 import {
   ANNOUNCE_COMPLETION_HARD_EXPIRY_MS,
   ANNOUNCE_EXPIRY_MS,
@@ -566,8 +569,14 @@ export function createSubagentRegistryLifecycleController(params: {
       mutated = true;
     }
 
-    const endedAt =
+    const rawEndedAt =
       typeof completeParams.endedAt === "number" ? completeParams.endedAt : Date.now();
+    const endedAt =
+      typeof entry.startedAt === "number" &&
+      Number.isFinite(entry.startedAt) &&
+      rawEndedAt < entry.startedAt
+        ? entry.startedAt
+        : rawEndedAt;
     if (entry.endedAt !== endedAt) {
       entry.endedAt = endedAt;
       mutated = true;
@@ -578,6 +587,9 @@ export function createSubagentRegistryLifecycleController(params: {
     }
     if (entry.endedReason !== completeParams.reason) {
       entry.endedReason = completeParams.reason;
+      mutated = true;
+    }
+    if (normalizeTerminalSubagentRunState(entry)) {
       mutated = true;
     }
 
