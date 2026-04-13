@@ -528,10 +528,7 @@ function createSessionMcpRuntimeManager(): SessionMcpRuntimeManager {
         scheduleReap();
         return;
       }
-      const runtime = runtimesByRuntimeKey.get(runtimeKey);
-      if (runtime) {
-        runtime.markUsed();
-      }
+      await disposeRuntimeByKey(runtimeKey);
       scheduleReap();
     },
     async disposeAll() {

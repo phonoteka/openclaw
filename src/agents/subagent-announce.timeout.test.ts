@@ -123,10 +123,8 @@ vi.mock("./subagent-announce-delivery.js", () => ({
             }),
       },
     });
-    const configuredTimeoutMs = params.expectsCompletionMessage
-      ? configOverride.agents?.defaults?.subagents?.completionProbeTimeoutMs
-      : configOverride.agents?.defaults?.subagents?.announceTimeoutMs;
-    const defaultTimeoutMs = params.expectsCompletionMessage ? 5_000 : 120_000;
+    const configuredTimeoutMs = configOverride.agents?.defaults?.subagents?.announceTimeoutMs;
+    const defaultTimeoutMs = 120_000;
     const timeoutMs =
       typeof configuredTimeoutMs === "number" && Number.isFinite(configuredTimeoutMs)
         ? Math.min(Math.max(1, Math.floor(configuredTimeoutMs)), 2_147_000_000)
@@ -311,10 +309,10 @@ describe("subagent announce timeout config", () => {
     const completionDirectAgentCall = findGatewayCall(
       (call) => call.method === "agent" && call.expectFinal === true,
     );
-    expect(completionDirectAgentCall?.timeoutMs).toBe(5_000);
+    expect(completionDirectAgentCall?.timeoutMs).toBe(120_000);
   });
 
-  it("honors configured completion probe timeout for completion direct agent call", async () => {
+  it("does not use completion probe timeout for completion direct agent call", async () => {
     configOverride = {
       session: defaultSessionConfig,
       agents: {
@@ -337,7 +335,7 @@ describe("subagent announce timeout config", () => {
     const completionDirectAgentCall = findGatewayCall(
       (call) => call.method === "agent" && call.expectFinal === true,
     );
-    expect(completionDirectAgentCall?.timeoutMs).toBe(3_000);
+    expect(completionDirectAgentCall?.timeoutMs).toBe(120_000);
   });
 
   it("retries gateway timeout for externally delivered completion announces before giving up", async () => {

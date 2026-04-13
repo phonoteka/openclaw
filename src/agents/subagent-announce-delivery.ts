@@ -430,9 +430,7 @@ async function sendSubagentAnnounceDirectly(params: {
     };
   }
   const cfg = subagentAnnounceDeliveryDeps.loadConfig();
-  const announceTimeoutMs = params.expectsCompletionMessage
-    ? resolveSubagentCompletionProbeTimeoutMs(cfg)
-    : resolveSubagentAnnounceTimeoutMs(cfg);
+  const announceTimeoutMs = resolveSubagentAnnounceTimeoutMs(cfg);
   const canonicalRequesterSessionKey = resolveRequesterStoreKey(
     cfg,
     params.targetRequesterSessionKey,
