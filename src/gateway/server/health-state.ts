@@ -1,5 +1,9 @@
 import { resolveDefaultAgentId } from "../../agents/agent-scope.js";
-import { getHealthSnapshot, type HealthSummary } from "../../commands/health.js";
+import {
+  getHealthSnapshot,
+  mergeHealthRuntimeSnapshot,
+  type HealthSummary,
+} from "../../commands/health.js";
 import { STATE_DIR, createConfigIO, loadConfig } from "../../config/config.js";
 import { resolveMainSessionKey } from "../../config/sessions.js";
 import { listSystemPresence } from "../../infra/system-presence.js";
@@ -7,12 +11,14 @@ import { getUpdateAvailable } from "../../infra/update-startup.js";
 import { normalizeMainKey } from "../../routing/session-key.js";
 import { resolveGatewayAuth } from "../auth.js";
 import type { Snapshot } from "../protocol/index.js";
+import type { ChannelRuntimeSnapshot } from "../server-channel-runtime.types.js";
 
 let presenceVersion = 1;
 let healthVersion = 1;
 let healthCache: HealthSummary | null = null;
 let healthRefresh: Promise<HealthSummary> | null = null;
 let broadcastHealthUpdate: ((snap: HealthSummary) => void) | null = null;
+let runtimeSnapshotResolver: (() => ChannelRuntimeSnapshot) | null = null;
 
 export function buildGatewaySnapshot(opts?: { includeSensitive?: boolean }): Snapshot {
   const cfg = loadConfig();
@@ -49,7 +55,9 @@ export function buildGatewaySnapshot(opts?: { includeSensitive?: boolean }): Sna
 }
 
 export function getHealthCache(): HealthSummary | null {
-  return healthCache;
+  return healthCache
+    ? mergeHealthRuntimeSnapshot(healthCache, runtimeSnapshotResolver?.())
+    : healthCache;
 }
 
 export function getHealthVersion(): number {
@@ -69,10 +77,17 @@ export function setBroadcastHealthUpdate(fn: ((snap: HealthSummary) => void) | n
   broadcastHealthUpdate = fn;
 }
 
+export function setHealthRuntimeSnapshotResolver(fn: (() => ChannelRuntimeSnapshot) | null) {
+  runtimeSnapshotResolver = fn;
+}
+
 export async function refreshGatewayHealthSnapshot(opts?: { probe?: boolean }) {
   if (!healthRefresh) {
     healthRefresh = (async () => {
-      const snap = await getHealthSnapshot({ probe: opts?.probe });
+      const snap = await getHealthSnapshot({
+        probe: opts?.probe,
+        runtimeSnapshot: runtimeSnapshotResolver?.(),
+      });
       healthCache = snap;
       healthVersion += 1;
       if (broadcastHealthUpdate) {

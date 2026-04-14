@@ -12,6 +12,7 @@ let setActivePluginRegistry: typeof import("../plugins/runtime.js").setActivePlu
 let createChannelTestPluginBase: typeof import("../test-utils/channel-plugins.js").createChannelTestPluginBase;
 let createTestRegistry: typeof import("../test-utils/channel-plugins.js").createTestRegistry;
 let getHealthSnapshot: typeof import("./health.js").getHealthSnapshot;
+let mergeHealthRuntimeSnapshot: typeof import("./health.js").mergeHealthRuntimeSnapshot;
 
 type TelegramHealthAccount = {
   accountId: string;
@@ -67,6 +68,7 @@ async function loadFreshHealthModulesForTest() {
     createChannelTestPluginBase: channelTestUtils.createChannelTestPluginBase,
     createTestRegistry: channelTestUtils.createTestRegistry,
     getHealthSnapshot: health.getHealthSnapshot,
+    mergeHealthRuntimeSnapshot: health.mergeHealthRuntimeSnapshot,
   };
 }
 
@@ -133,6 +135,10 @@ function resolveTelegramAccountForTest(params: {
 function buildTelegramHealthSummary(snapshot: {
   accountId: string;
   configured?: boolean;
+  running?: boolean;
+  lastStartAt?: number | null;
+  lastStopAt?: number | null;
+  lastError?: string | null;
   probe?: unknown;
   lastProbeAt?: number | null;
 }) {
@@ -143,6 +149,10 @@ function buildTelegramHealthSummary(snapshot: {
   return {
     accountId: snapshot.accountId,
     configured: Boolean(snapshot.configured),
+    running: snapshot.running ?? false,
+    lastStartAt: snapshot.lastStartAt ?? null,
+    lastStopAt: snapshot.lastStopAt ?? null,
+    lastError: snapshot.lastError ?? null,
     ...(probeRecord ? { probe: probeRecord } : {}),
     ...(snapshot.lastProbeAt ? { lastProbeAt: snapshot.lastProbeAt } : {}),
   };
@@ -303,6 +313,7 @@ describe("getHealthSnapshot", () => {
       createChannelTestPluginBase,
       createTestRegistry,
       getHealthSnapshot,
+      mergeHealthRuntimeSnapshot,
     } = await loadFreshHealthModulesForTest());
   });
 
@@ -353,6 +364,97 @@ describe("getHealthSnapshot", () => {
     expect(telegram.probe?.webhook?.url).toMatch(/^https:/);
     expect(calls.some((c) => c.includes("/getMe"))).toBe(true);
     expect(calls.some((c) => c.includes("/getWebhookInfo"))).toBe(true);
+  });
+
+  it("merges live channel runtime into health summaries", async () => {
+    testConfig = { channels: { telegram: { accounts: { plastinka: { botToken: "t-1" } } } } };
+    testStore = {};
+    vi.stubEnv("DISCORD_BOT_TOKEN", "");
+    const calls: string[] = [];
+    stubTelegramFetchOk(calls);
+
+    const snap = await getHealthSnapshot({
+      timeoutMs: 25,
+      runtimeSnapshot: {
+        channelAccounts: {
+          telegram: {
+            plastinka: {
+              accountId: "plastinka",
+              running: true,
+              lastStartAt: 123,
+              lastStopAt: null,
+              lastError: null,
+            },
+          },
+        },
+      },
+    });
+
+    expect(snap.channels.telegram).toMatchObject({
+      accountId: "plastinka",
+      configured: true,
+      running: true,
+      lastStartAt: 123,
+      lastStopAt: null,
+      lastError: null,
+    });
+  });
+
+  it("overlays live channel runtime onto a cached health summary", () => {
+    const cached = {
+      ok: true,
+      ts: 1,
+      durationMs: 1,
+      channels: {
+        telegram: {
+          accountId: "plastinka",
+          configured: true,
+          running: false,
+          lastStartAt: null,
+          accounts: {
+            plastinka: {
+              accountId: "plastinka",
+              configured: true,
+              running: false,
+              lastStartAt: null,
+            },
+          },
+        },
+      },
+      channelOrder: ["telegram"],
+      channelLabels: { telegram: "Telegram" },
+      heartbeatSeconds: 0,
+      defaultAgentId: "main",
+      agents: [],
+      sessions: { path: "/tmp/sessions.json", count: 0, recent: [] },
+    } satisfies HealthSummary;
+
+    const next = mergeHealthRuntimeSnapshot(cached, {
+      channels: {
+        telegram: {
+          accountId: "plastinka",
+          running: true,
+          lastStartAt: 456,
+          lastError: null,
+        },
+      },
+      channelAccounts: {
+        telegram: {
+          plastinka: {
+            accountId: "plastinka",
+            running: true,
+            lastStartAt: 456,
+            lastError: null,
+          },
+        },
+      },
+    });
+
+    expect(next.channels.telegram).toMatchObject({ running: true, lastStartAt: 456 });
+    expect(next.channels.telegram.accounts?.plastinka).toMatchObject({
+      running: true,
+      lastStartAt: 456,
+    });
   });
 
   it("treats telegram.tokenFile as configured", async () => {

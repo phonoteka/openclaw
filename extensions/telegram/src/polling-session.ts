@@ -97,6 +97,7 @@ export class TelegramPollingSession {
       if (!bot) {
         continue;
       }
+      this.opts.log(`[telegram][${this.opts.accountId}] polling bot created`);
 
       const cleanupState = await this.#ensureWebhookCleanup(bot);
       if (cleanupState === "retry") {
@@ -105,6 +106,7 @@ export class TelegramPollingSession {
       if (cleanupState === "exit") {
         return;
       }
+      this.opts.log(`[telegram][${this.opts.accountId}] webhook cleanup complete`);
 
       const state = await this.#runPollingCycle(bot);
       if (state === "exit") {
@@ -280,6 +282,7 @@ export class TelegramPollingSession {
 
     const runner = run(bot, this.opts.runnerOptions);
     this.#activeRunner = runner;
+    this.opts.log(`[telegram][${this.opts.accountId}] polling runner started`);
     const fetchAbortController = this.#activeFetchAbort;
     const abortFetch = () => {
       fetchAbortController?.abort();

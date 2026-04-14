@@ -1,6 +1,7 @@
 import { resolveDefaultAgentId } from "../agents/agent-scope.js";
 import { resolveChannelDefaultAccountId } from "../channels/plugins/helpers.js";
 import { getChannelPlugin, listChannelPlugins } from "../channels/plugins/index.js";
+import { buildChannelAccountSnapshot } from "../channels/plugins/status.js";
 import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import type { ChannelAccountSnapshot } from "../channels/plugins/types.public.js";
 import { inspectReadOnlyChannelAccount } from "../channels/read-only-account-inspect.js";
@@ -33,6 +34,73 @@ export type {
 } from "./health.types.js";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
+
+type HealthRuntimeSnapshot = {
+  channels?: Record<string, ChannelAccountSnapshot | undefined>;
+  channelAccounts?: Record<string, Record<string, ChannelAccountSnapshot | undefined> | undefined>;
+};
+
+function mergeHealthAccountRuntime(
+  account: ChannelAccountHealthSummary,
+  runtime: ChannelAccountSnapshot | undefined,
+): ChannelAccountHealthSummary {
+  if (!runtime) {
+    return account;
+  }
+  return {
+    ...account,
+    ...(typeof runtime.running === "boolean" ? { running: runtime.running } : {}),
+    ...(runtime.lastStartAt !== undefined ? { lastStartAt: runtime.lastStartAt } : {}),
+    ...(runtime.lastStopAt !== undefined ? { lastStopAt: runtime.lastStopAt } : {}),
+    ...(runtime.lastError !== undefined ? { lastError: runtime.lastError } : {}),
+    ...(typeof runtime.connected === "boolean" ? { connected: runtime.connected } : {}),
+    ...(typeof runtime.restartPending === "boolean"
+      ? { restartPending: runtime.restartPending }
+      : {}),
+    ...(typeof runtime.reconnectAttempts === "number"
+      ? { reconnectAttempts: runtime.reconnectAttempts }
+      : {}),
+    ...(typeof runtime.lastConnectedAt === "number"
+      ? { lastConnectedAt: runtime.lastConnectedAt }
+      : {}),
+    ...(runtime.lastDisconnect !== undefined ? { lastDisconnect: runtime.lastDisconnect } : {}),
+    ...(typeof runtime.lastEventAt === "number" ? { lastEventAt: runtime.lastEventAt } : {}),
+    ...(typeof runtime.healthState === "string" ? { healthState: runtime.healthState } : {}),
+    ...(typeof runtime.mode === "string" ? { mode: runtime.mode } : {}),
+  };
+}
+
+export function mergeHealthRuntimeSnapshot(
+  summary: HealthSummary,
+  runtimeSnapshot: HealthRuntimeSnapshot | undefined,
+): HealthSummary {
+  if (!runtimeSnapshot) {
+    return summary;
+  }
+  const channels: Record<string, ChannelHealthSummary> = {};
+  for (const [channelId, channelSummary] of Object.entries(summary.channels ?? {})) {
+    const runtimeAccounts = runtimeSnapshot.channelAccounts?.[channelId] ?? {};
+    const accounts = Object.fromEntries(
+      Object.entries(channelSummary.accounts ?? {}).map(([accountId, account]) => [
+        accountId,
+        mergeHealthAccountRuntime(account, runtimeAccounts[accountId]),
+      ]),
+    );
+    const channelRuntime =
+      runtimeSnapshot.channels?.[channelId] ??
+      (typeof channelSummary.accountId === "string"
+        ? runtimeAccounts[channelSummary.accountId]
+        : undefined);
+    channels[channelId] = {
+      ...mergeHealthAccountRuntime(channelSummary, channelRuntime),
+      ...(channelSummary.accounts ? { accounts } : {}),
+    };
+  }
+  return {
+    ...summary,
+    channels,
+  };
+}
 
 const debugHealth = (...args: unknown[]) => {
   if (isTruthyEnvValue(process.env.OPENCLAW_DEBUG_HEALTH)) {
@@ -377,6 +445,7 @@ export const formatHealthChannelLines = (
 export async function getHealthSnapshot(params?: {
   timeoutMs?: number;
   probe?: boolean;
+  runtimeSnapshot?: HealthRuntimeSnapshot;
 }): Promise<HealthSummary> {
   const timeoutMs = params?.timeoutMs;
   const { loadConfig } = await import("../config/config.js");
@@ -482,11 +551,20 @@ export async function getHealthSnapshot(params?: {
         debugHealth("probe.bot", { channel: plugin.id, accountId, username: bot.username });
       }
 
-      const snapshot: ChannelAccountSnapshot = {
+      const runtimeSnapshot =
+        params?.runtimeSnapshot?.channelAccounts?.[plugin.id]?.[accountId] ??
+        (accountId === defaultAccountId
+          ? params?.runtimeSnapshot?.channels?.[plugin.id]
+          : undefined);
+      const snapshot = await buildChannelAccountSnapshot({
+        plugin,
+        cfg,
         accountId,
-        enabled,
-        configured,
-      };
+        runtime: runtimeSnapshot,
+        probe,
+      });
+      snapshot.enabled = enabled;
+      snapshot.configured = configured;
       if (probe !== undefined) {
         snapshot.probe = probe;
       }
