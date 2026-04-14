@@ -119,6 +119,33 @@ describe("subagent spawn allowlist + sandbox guards", () => {
     });
   });
 
+  it("does not expose a provisional childSessionKey as live when agent dispatch fails", async () => {
+    hoisted.callGatewayMock.mockImplementation(async (opts: unknown) => {
+      const request = opts as { method?: string };
+      if (request.method === "agent") {
+        throw new Error("gateway timeout after 10000ms");
+      }
+      return {};
+    });
+
+    const result = await spawn({ task: "hello" });
+
+    expect(result).toMatchObject({
+      status: "error",
+      error: "gateway timeout after 10000ms",
+      attemptedChildSessionKey: expect.stringMatching(/^agent:main:subagent:/),
+      attemptedRunId: expect.any(String),
+    });
+    expect(result).not.toHaveProperty("childSessionKey");
+    expect(result).not.toHaveProperty("runId");
+
+    const calls = hoisted.callGatewayMock.mock.calls.map(
+      (call) => call[0] as { method?: string; params?: Record<string, unknown> },
+    );
+    const cleanup = calls.find((entry) => entry.method === "sessions.delete");
+    expect(cleanup?.params?.key).toBe(result.attemptedChildSessionKey);
+  });
+
   it("falls back to default allowlist when agent config omits allowAgents", async () => {
     setConfig({
       agents: {

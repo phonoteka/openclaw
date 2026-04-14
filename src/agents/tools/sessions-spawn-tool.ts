@@ -300,8 +300,8 @@ export function createSessionsSpawnTool(
             return jsonResult({
               status: "error",
               error: `Failed to register ACP run: ${summarizeError(err)}. Cleanup was attempted, but the already-started ACP run may still finish in the background.`,
-              childSessionKey,
-              runId: childRunId,
+              attemptedChildSessionKey: childSessionKey,
+              attemptedRunId: childRunId,
             });
           }
         }

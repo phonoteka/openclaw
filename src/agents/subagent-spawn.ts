@@ -118,12 +118,20 @@ export type SpawnSubagentContext = {
 
 export type SpawnSubagentResult = {
   status: "accepted" | "forbidden" | "error";
+  /**
+   * Live child session handle. This is present only when `status === "accepted"`.
+   * Error paths may allocate a provisional key during setup, but they must expose
+   * that value as `attemptedChildSessionKey` so orchestrators do not track a
+   * failed/cleaned-up spawn as an active child.
+   */
   childSessionKey?: string;
   runId?: string;
   mode?: SpawnSubagentMode;
   note?: string;
   modelApplied?: boolean;
   error?: string;
+  attemptedChildSessionKey?: string;
+  attemptedRunId?: string;
   attachments?: {
     count: number;
     totalBytes: number;
@@ -280,6 +288,22 @@ function summarizeError(err: unknown): string {
     return err;
   }
   return "error";
+}
+
+function createSubagentSpawnFailure(params: {
+  status?: "error" | "forbidden";
+  error: string;
+  attemptedChildSessionKey?: string;
+  attemptedRunId?: string;
+}): SpawnSubagentResult {
+  return {
+    status: params.status ?? "error",
+    error: params.error,
+    ...(params.attemptedChildSessionKey
+      ? { attemptedChildSessionKey: params.attemptedChildSessionKey }
+      : {}),
+    ...(params.attemptedRunId ? { attemptedRunId: params.attemptedRunId } : {}),
+  };
 }
 
 async function ensureThreadBindingForSubagentSpawn(params: {
@@ -535,11 +559,10 @@ export async function spawnSubagentDirect(
 
   const initialPatchError = await patchChildSession(initialChildSessionPatch);
   if (initialPatchError) {
-    return {
-      status: "error",
+    return createSubagentSpawnFailure({
       error: initialPatchError,
-      childSessionKey,
-    };
+      attemptedChildSessionKey: childSessionKey,
+    });
   }
   if (resolvedModel) {
     const runtimeModelPersistError = await persistInitialChildSessionRuntimeModel({
@@ -557,11 +580,10 @@ export async function spawnSubagentDirect(
       } catch {
         // Best-effort cleanup only.
       }
-      return {
-        status: "error",
+      return createSubagentSpawnFailure({
         error: runtimeModelPersistError,
-        childSessionKey,
-      };
+        attemptedChildSessionKey: childSessionKey,
+      });
     }
     modelApplied = true;
   }
@@ -590,11 +612,10 @@ export async function spawnSubagentDirect(
       } catch {
         // Best-effort cleanup only.
       }
-      return {
-        status: "error",
+      return createSubagentSpawnFailure({
         error: bindResult.error,
-        childSessionKey,
-      };
+        attemptedChildSessionKey: childSessionKey,
+      });
     }
     threadBindingReady = true;
   }
@@ -689,11 +710,10 @@ export async function spawnSubagentDirect(
       emitLifecycleHooks: threadBindingReady,
       deleteTranscript: true,
     });
-    return {
-      status: "error",
+    return createSubagentSpawnFailure({
       error: spawnLineagePatchError,
-      childSessionKey,
-    };
+      attemptedChildSessionKey: childSessionKey,
+    });
   }
 
   const childIdem = crypto.randomUUID();
@@ -788,12 +808,11 @@ export async function spawnSubagentDirect(
       // Best-effort only.
     }
     const messageText = summarizeError(err);
-    return {
-      status: "error",
+    return createSubagentSpawnFailure({
       error: messageText,
-      childSessionKey,
-      runId: childRunId,
-    };
+      attemptedChildSessionKey: childSessionKey,
+      attemptedRunId: childRunId,
+    });
   }
 
   try {
@@ -837,12 +856,11 @@ export async function spawnSubagentDirect(
     } catch {
       // Best-effort cleanup only.
     }
-    return {
-      status: "error",
+    return createSubagentSpawnFailure({
       error: `Failed to register subagent run: ${summarizeError(err)}`,
-      childSessionKey,
-      runId: childRunId,
-    };
+      attemptedChildSessionKey: childSessionKey,
+      attemptedRunId: childRunId,
+    });
   }
 
   if (hookRunner?.hasHooks("subagent_spawned")) {

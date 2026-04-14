@@ -115,6 +115,11 @@ export const ACP_SPAWN_ERROR_CODES = [
 export type SpawnAcpErrorCode = (typeof ACP_SPAWN_ERROR_CODES)[number];
 
 type SpawnAcpResultFields = {
+  /**
+   * Live child session handle. Failed ACP spawns may allocate and then clean up a
+   * provisional key; those diagnostics are reported as `attemptedChildSessionKey`
+   * so callers do not track failed dispatches as active children.
+   */
   childSessionKey?: string;
   runId?: string;
   mode?: SpawnAcpMode;
@@ -133,6 +138,8 @@ type SpawnAcpFailedResult = SpawnAcpResultFields & {
   status: "forbidden" | "error";
   error: string;
   errorCode: SpawnAcpErrorCode;
+  attemptedChildSessionKey?: string;
+  attemptedRunId?: string;
 };
 
 export type SpawnAcpResult = SpawnAcpAcceptedResult | SpawnAcpFailedResult;
@@ -444,12 +451,14 @@ function createAcpSpawnFailure(params: {
   errorCode: SpawnAcpErrorCode;
   error: string;
   childSessionKey?: string;
+  runId?: string;
 }): SpawnAcpFailedResult {
   return {
     status: params.status,
     errorCode: params.errorCode,
     error: params.error,
-    ...(params.childSessionKey ? { childSessionKey: params.childSessionKey } : {}),
+    ...(params.childSessionKey ? { attemptedChildSessionKey: params.childSessionKey } : {}),
+    ...(params.runId ? { attemptedRunId: params.runId } : {}),
   };
 }
 
@@ -1211,6 +1220,7 @@ export async function spawnAcpDirect(
       errorCode: "dispatch_failed",
       error: summarizeError(err),
       childSessionKey: sessionKey,
+      runId: childRunId,
     });
   }
 
