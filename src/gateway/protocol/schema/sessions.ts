@@ -51,6 +51,13 @@ export const SessionsListParamsSchema = Type.Object(
      * Performs a file read per session - use `limit` to bound result set on large stores.
      */
     includeLastMessage: Type.Optional(Type.Boolean()),
+    /**
+     * Read session transcripts when stored usage/model metadata is stale.
+     * This is intentionally opt-out so legacy UI calls keep rich usage data,
+     * while control-plane tools can request a fast list that never scans
+     * transcript files.
+     */
+    includeTranscriptUsage: Type.Optional(Type.Boolean()),
     label: Type.Optional(SessionLabelString),
     spawnedBy: Type.Optional(NonEmptyString),
     agentId: Type.Optional(NonEmptyString),

@@ -88,6 +88,7 @@ export function createSessionsListTool(opts?: {
         typeof params.limit === "number" && Number.isFinite(params.limit)
           ? Math.max(1, Math.floor(params.limit))
           : undefined;
+      const gatewayLimit = limit ?? 100;
       const activeMinutes =
         typeof params.activeMinutes === "number" && Number.isFinite(params.activeMinutes)
           ? Math.max(1, Math.floor(params.activeMinutes))
@@ -102,10 +103,11 @@ export function createSessionsListTool(opts?: {
       const list = await gatewayCall<{ sessions: Array<SessionListRow>; path: string }>({
         method: "sessions.list",
         params: {
-          limit,
+          limit: gatewayLimit,
           activeMinutes,
           includeGlobal: !restrictToSpawned,
           includeUnknown: !restrictToSpawned,
+          includeTranscriptUsage: false,
           spawnedBy: restrictToSpawned ? effectiveRequesterKey : undefined,
         },
       });

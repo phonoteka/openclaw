@@ -434,6 +434,43 @@ describe("listSessionsFromStore search", () => {
     });
   });
 
+  test("skips transcript usage fallback when the caller requests a fast list", () => {
+    withTranscriptStoreFixture({
+      prefix: "openclaw-session-utils-fast-list-",
+      transcriptId: "sess-main",
+      provider: "openai-codex",
+      model: "gpt-5.3-codex-spark",
+      input: 6_000,
+      output: 643,
+      cacheRead: 0,
+      costTotal: 0,
+      run: ({ storePath, now }) => {
+        const result = listSessionsFromStore({
+          cfg: baseCfg,
+          storePath,
+          store: {
+            "agent:main:main": {
+              sessionId: "sess-main",
+              updatedAt: now,
+              modelProvider: "openai-codex",
+              model: "gpt-5.3-codex-spark",
+              totalTokens: 0,
+              totalTokensFresh: false,
+              inputTokens: 0,
+              outputTokens: 0,
+              cacheRead: 0,
+              cacheWrite: 0,
+            } as SessionEntry,
+          },
+          opts: { includeTranscriptUsage: false },
+        });
+
+        expect(result.sessions[0]?.totalTokens).toBeUndefined();
+        expect(result.sessions[0]?.totalTokensFresh).toBe(false);
+      },
+    });
+  });
+
   test("falls back to transcript usage for totalTokens and estimatedCostUsd, and derives contextTokens from the resolved model", () => {
     withTranscriptStoreFixture({
       prefix: "openclaw-session-utils-",

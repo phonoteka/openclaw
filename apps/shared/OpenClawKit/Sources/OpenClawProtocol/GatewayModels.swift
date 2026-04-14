@@ -1286,6 +1286,7 @@ public struct SessionsListParams: Codable, Sendable {
     public let includeunknown: Bool?
     public let includederivedtitles: Bool?
     public let includelastmessage: Bool?
+    public let includetranscriptusage: Bool?
     public let label: String?
     public let spawnedby: String?
     public let agentid: String?
@@ -1298,6 +1299,7 @@ public struct SessionsListParams: Codable, Sendable {
         includeunknown: Bool?,
         includederivedtitles: Bool?,
         includelastmessage: Bool?,
+        includetranscriptusage: Bool?,
         label: String?,
         spawnedby: String?,
         agentid: String?,
@@ -1309,6 +1311,7 @@ public struct SessionsListParams: Codable, Sendable {
         self.includeunknown = includeunknown
         self.includederivedtitles = includederivedtitles
         self.includelastmessage = includelastmessage
+        self.includetranscriptusage = includetranscriptusage
         self.label = label
         self.spawnedby = spawnedby
         self.agentid = agentid
@@ -1322,6 +1325,7 @@ public struct SessionsListParams: Codable, Sendable {
         case includeunknown = "includeUnknown"
         case includederivedtitles = "includeDerivedTitles"
         case includelastmessage = "includeLastMessage"
+        case includetranscriptusage = "includeTranscriptUsage"
         case label
         case spawnedby = "spawnedBy"
         case agentid = "agentId"

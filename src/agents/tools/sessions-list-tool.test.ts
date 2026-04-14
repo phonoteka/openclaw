@@ -52,6 +52,25 @@ describe("sessions-list-tool", () => {
     });
   });
 
+  it("requests a bounded gateway list without transcript usage scans", async () => {
+    mocks.gatewayCall.mockResolvedValue({ path: "/tmp/sessions.json", sessions: [] });
+
+    const tool = createSessionsListTool();
+    await tool.execute("call1", {});
+
+    expect(mocks.gatewayCall).toHaveBeenCalledWith({
+      method: "sessions.list",
+      params: {
+        limit: 100,
+        activeMinutes: undefined,
+        includeGlobal: true,
+        includeUnknown: true,
+        includeTranscriptUsage: false,
+        spawnedBy: undefined,
+      },
+    });
+  });
+
   it("keeps deliveryContext.threadId in sessions_list results", async () => {
     mocks.gatewayCall.mockImplementation(async (opts: unknown) => {
       const request = opts as { method?: string };
