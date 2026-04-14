@@ -44,16 +44,30 @@ export type EmbeddedRunModelSwitchRequest = {
   authProfileIdSource?: "auto" | "user";
 };
 
+type EmbeddedRunState = {
+  activeRuns: Map<string, EmbeddedPiQueueHandle>;
+  snapshots: Map<string, ActiveEmbeddedRunSnapshot>;
+  sessionIdsByKey: Map<string, string>;
+  logicalIdsBySessionId: Map<string, string>;
+  attemptCountsBySessionId: Map<string, number>;
+  attemptIdsBySessionId: Map<string, string>;
+  waiters: Map<string, Set<EmbeddedRunWaiter>>;
+  modelSwitchRequests: Map<string, EmbeddedRunModelSwitchRequest>;
+};
+
 /**
  * Use global singleton state so busy/streaming checks stay consistent even
  * when the bundler emits multiple copies of this module into separate chunks.
  */
 const EMBEDDED_RUN_STATE_KEY = Symbol.for("openclaw.embeddedRunState");
 
-const embeddedRunState = resolveGlobalSingleton(EMBEDDED_RUN_STATE_KEY, () => ({
+const embeddedRunState = resolveGlobalSingleton<EmbeddedRunState>(EMBEDDED_RUN_STATE_KEY, () => ({
   activeRuns: new Map<string, EmbeddedPiQueueHandle>(),
   snapshots: new Map<string, ActiveEmbeddedRunSnapshot>(),
   sessionIdsByKey: new Map<string, string>(),
+  logicalIdsBySessionId: new Map<string, string>(),
+  attemptCountsBySessionId: new Map<string, number>(),
+  attemptIdsBySessionId: new Map<string, string>(),
   waiters: new Map<string, Set<EmbeddedRunWaiter>>(),
   modelSwitchRequests: new Map<string, EmbeddedRunModelSwitchRequest>(),
 }));
@@ -66,6 +80,15 @@ const ACTIVE_EMBEDDED_RUN_SNAPSHOTS =
 const ACTIVE_EMBEDDED_RUN_SESSION_IDS_BY_KEY =
   embeddedRunState.sessionIdsByKey ??
   (embeddedRunState.sessionIdsByKey = new Map<string, string>());
+const ACTIVE_EMBEDDED_RUN_LOGICAL_IDS_BY_SESSION_ID =
+  embeddedRunState.logicalIdsBySessionId ??
+  (embeddedRunState.logicalIdsBySessionId = new Map<string, string>());
+const ACTIVE_EMBEDDED_RUN_ATTEMPT_COUNTS_BY_SESSION_ID =
+  embeddedRunState.attemptCountsBySessionId ??
+  (embeddedRunState.attemptCountsBySessionId = new Map<string, number>());
+const ACTIVE_EMBEDDED_RUN_ATTEMPT_IDS_BY_SESSION_ID =
+  embeddedRunState.attemptIdsBySessionId ??
+  (embeddedRunState.attemptIdsBySessionId = new Map<string, string>());
 const EMBEDDED_RUN_WAITERS =
   embeddedRunState.waiters ??
   (embeddedRunState.waiters = new Map<string, Set<EmbeddedRunWaiter>>());
@@ -354,12 +377,52 @@ function isLogicalRunTerminalStrictEnabled(): boolean {
   return process.env.OPENCLAW_LOGICAL_RUN_TERMINAL_STRICT === "1";
 }
 
+function resolveEmbeddedLogicalRunId(sessionId: string): string {
+  const existing = ACTIVE_EMBEDDED_RUN_LOGICAL_IDS_BY_SESSION_ID.get(sessionId);
+  if (existing) {
+    return existing;
+  }
+  const logicalRunId = `embedded:${sessionId}`;
+  ACTIVE_EMBEDDED_RUN_LOGICAL_IDS_BY_SESSION_ID.set(sessionId, logicalRunId);
+  return logicalRunId;
+}
+
+function nextEmbeddedAttemptId(sessionId: string): { logicalRunId: string; attemptId: string } {
+  const logicalRunId = resolveEmbeddedLogicalRunId(sessionId);
+  const attempt = (ACTIVE_EMBEDDED_RUN_ATTEMPT_COUNTS_BY_SESSION_ID.get(sessionId) ?? 0) + 1;
+  ACTIVE_EMBEDDED_RUN_ATTEMPT_COUNTS_BY_SESSION_ID.set(sessionId, attempt);
+  const attemptId = `${logicalRunId}:attempt:${attempt}`;
+  ACTIVE_EMBEDDED_RUN_ATTEMPT_IDS_BY_SESSION_ID.set(sessionId, attemptId);
+  return { logicalRunId, attemptId };
+}
+
+function currentEmbeddedRuntimeEventIds(sessionId: string): {
+  logicalRunId: string;
+  attemptId: string;
+} {
+  const logicalRunId = resolveEmbeddedLogicalRunId(sessionId);
+  let attemptId = ACTIVE_EMBEDDED_RUN_ATTEMPT_IDS_BY_SESSION_ID.get(sessionId);
+  if (!attemptId) {
+    attemptId = `${logicalRunId}:attempt:1`;
+    ACTIVE_EMBEDDED_RUN_ATTEMPT_IDS_BY_SESSION_ID.set(sessionId, attemptId);
+    ACTIVE_EMBEDDED_RUN_ATTEMPT_COUNTS_BY_SESSION_ID.set(sessionId, 1);
+  }
+  return { logicalRunId, attemptId };
+}
+
+function clearEmbeddedRuntimeEventIds(sessionId: string): void {
+  ACTIVE_EMBEDDED_RUN_LOGICAL_IDS_BY_SESSION_ID.delete(sessionId);
+  ACTIVE_EMBEDDED_RUN_ATTEMPT_COUNTS_BY_SESSION_ID.delete(sessionId);
+  ACTIVE_EMBEDDED_RUN_ATTEMPT_IDS_BY_SESSION_ID.delete(sessionId);
+}
+
 export function setActiveEmbeddedRun(
   sessionId: string,
   handle: EmbeddedPiQueueHandle,
   sessionKey?: string,
 ) {
   const wasActive = ACTIVE_EMBEDDED_RUNS.has(sessionId);
+  const runtimeEventIds = nextEmbeddedAttemptId(sessionId);
   ACTIVE_EMBEDDED_RUNS.set(sessionId, handle);
   setActiveRunSessionKey(sessionKey, sessionId);
   logSessionStateChange({
@@ -367,6 +430,9 @@ export function setActiveEmbeddedRun(
     sessionKey,
     state: "processing",
     reason: wasActive ? "run_replaced" : "run_started",
+    logicalRunId: runtimeEventIds.logicalRunId,
+    attemptId: runtimeEventIds.attemptId,
+    terminal: false,
   });
   if (!sessionId.startsWith("probe-")) {
     diag.debug(`run registered: sessionId=${sessionId} totalActive=${ACTIVE_EMBEDDED_RUNS.size}`);
@@ -390,6 +456,7 @@ export function clearActiveEmbeddedRun(
 ) {
   if (ACTIVE_EMBEDDED_RUNS.get(sessionId) === handle) {
     const compactingForRetry = handle.isCompacting();
+    const runtimeEventIds = currentEmbeddedRuntimeEventIds(sessionId);
     ACTIVE_EMBEDDED_RUNS.delete(sessionId);
     ACTIVE_EMBEDDED_RUN_SNAPSHOTS.delete(sessionId);
     EMBEDDED_RUN_MODEL_SWITCH_REQUESTS.delete(sessionId);
@@ -399,8 +466,13 @@ export function clearActiveEmbeddedRun(
       sessionKey,
       state: compactingForRetry ? "processing" : "idle",
       reason: compactingForRetry ? "attempt_completed_compaction_retry" : "run_completed",
+      logicalRunId: runtimeEventIds.logicalRunId,
+      attemptId: runtimeEventIds.attemptId,
       terminal: !compactingForRetry,
     });
+    if (!compactingForRetry) {
+      clearEmbeddedRuntimeEventIds(sessionId);
+    }
     if (!sessionId.startsWith("probe-")) {
       diag.debug(`run cleared: sessionId=${sessionId} totalActive=${ACTIVE_EMBEDDED_RUNS.size}`);
     }
@@ -424,6 +496,9 @@ export const __testing = {
     ACTIVE_EMBEDDED_RUNS.clear();
     ACTIVE_EMBEDDED_RUN_SNAPSHOTS.clear();
     ACTIVE_EMBEDDED_RUN_SESSION_IDS_BY_KEY.clear();
+    ACTIVE_EMBEDDED_RUN_LOGICAL_IDS_BY_SESSION_ID.clear();
+    ACTIVE_EMBEDDED_RUN_ATTEMPT_COUNTS_BY_SESSION_ID.clear();
+    ACTIVE_EMBEDDED_RUN_ATTEMPT_IDS_BY_SESSION_ID.clear();
     EMBEDDED_RUN_MODEL_SWITCH_REQUESTS.clear();
   },
 };

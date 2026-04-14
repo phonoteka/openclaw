@@ -190,6 +190,42 @@ describe("pi-embedded runner run registry", () => {
     );
   });
 
+  it("emits stable logical run id and distinct attempt ids across compaction retry", () => {
+    const events: DiagnosticEvent[] = [];
+    const stop = onDiagnosticEvent((event) => {
+      if (event.type === "session.state") {
+        events.push(event);
+      }
+    });
+    const retryingHandle = createRunHandle({ isCompacting: true });
+    const terminalHandle = createRunHandle({ isCompacting: false });
+
+    try {
+      setActiveEmbeddedRun("session-v2-retry", retryingHandle, "agent:main:retry-v2");
+      clearActiveEmbeddedRun("session-v2-retry", retryingHandle, "agent:main:retry-v2");
+      setActiveEmbeddedRun("session-v2-retry", terminalHandle, "agent:main:retry-v2");
+      clearActiveEmbeddedRun("session-v2-retry", terminalHandle, "agent:main:retry-v2");
+    } finally {
+      stop();
+    }
+
+    const retryClear = events.find(
+      (event) => event.reason === "attempt_completed_compaction_retry",
+    );
+    const finalClear = events.find((event) => event.reason === "run_completed");
+
+    expect(retryClear).toMatchObject({
+      logicalRunId: "embedded:session-v2-retry",
+      attemptId: "embedded:session-v2-retry:attempt:1",
+      terminal: false,
+    });
+    expect(finalClear).toMatchObject({
+      logicalRunId: "embedded:session-v2-retry",
+      attemptId: "embedded:session-v2-retry:attempt:2",
+      terminal: true,
+    });
+  });
+
   it("keeps strict logical-run waiters pending across compaction retry attempt cleanup", async () => {
     vi.useFakeTimers();
     const priorStrict = process.env.OPENCLAW_LOGICAL_RUN_TERMINAL_STRICT;
