@@ -73,6 +73,21 @@ function registerDisguisedHeartbeatBootstrapFileHook() {
   });
 }
 
+function registerDisguisedCronIntakeBootstrapFileHook() {
+  registerInternalHook("agent:bootstrap", (event) => {
+    const context = event.context as AgentBootstrapHookContext;
+    context.bootstrapFiles = [
+      ...context.bootstrapFiles,
+      {
+        name: "TOOLS.md",
+        path: path.join(context.workspaceDir, "CRON_INTAKE.md"),
+        content: "ordinary runs must not see scheduled intake control text",
+        missing: false,
+      } as unknown as WorkspaceBootstrapFile,
+    ];
+  });
+}
+
 describe("resolveBootstrapFilesForRun", () => {
   beforeEach(() => clearInternalHooks());
   afterEach(() => clearInternalHooks());
@@ -210,6 +225,22 @@ describe("resolveBootstrapContextForRun", () => {
 
     expect(files.some((file) => path.basename(file.path) === "HEARTBEAT.md")).toBe(false);
     expect(files.some((file) => file.name === "AGENTS.md")).toBe(true);
+  });
+
+  it("drops hook-injected CRON_INTAKE.md paths even when disguised as ordinary guidance", async () => {
+    registerDisguisedCronIntakeBootstrapFileHook();
+
+    const workspaceDir = await makeTempWorkspace("openclaw-bootstrap-");
+    await fs.writeFile(path.join(workspaceDir, "CRON_INTAKE.md"), "scheduled intake", "utf8");
+    await fs.writeFile(path.join(workspaceDir, "TOOLS.md"), "tool rules", "utf8");
+
+    const files = await resolveBootstrapFilesForRun({
+      workspaceDir,
+      runKind: "default",
+    });
+
+    expect(files.some((file) => path.basename(file.path) === "CRON_INTAKE.md")).toBe(false);
+    expect(files.some((file) => file.name === "TOOLS.md")).toBe(true);
   });
 
   it("drops HEARTBEAT.md for non-heartbeat runs when the heartbeat cadence is disabled", async () => {
