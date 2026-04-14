@@ -13,6 +13,7 @@ import {
 
 const SINGLE_TOOL_RESULT_CONTEXT_SHARE = 0.5;
 const PREEMPTIVE_OVERFLOW_RATIO = 0.9;
+const LIVE_TOOL_RESULT_TEXT_HARD_CAP_CHARS = 40_000;
 
 export const CONTEXT_LIMIT_TRUNCATION_NOTICE = "more characters truncated";
 export const PREEMPTIVE_CONTEXT_OVERFLOW_MESSAGE =
@@ -194,8 +195,13 @@ export function installToolResultContextGuard(params: {
   );
   const maxSingleToolResultChars = Math.max(
     1_024,
-    Math.floor(
-      contextWindowTokens * TOOL_RESULT_CHARS_PER_TOKEN_ESTIMATE * SINGLE_TOOL_RESULT_CONTEXT_SHARE,
+    Math.min(
+      Math.floor(
+        contextWindowTokens *
+          TOOL_RESULT_CHARS_PER_TOKEN_ESTIMATE *
+          SINGLE_TOOL_RESULT_CONTEXT_SHARE,
+      ),
+      LIVE_TOOL_RESULT_TEXT_HARD_CAP_CHARS * TOOL_RESULT_ESTIMATE_TO_TEXT_RATIO,
     ),
   );
 

@@ -111,6 +111,7 @@ import { handleRetryLimitExhaustion } from "./run/retry-limit.js";
 import { resolveEffectiveRuntimeModel, resolveHookModelSelection } from "./run/setup.js";
 import { mergeAttemptToolMediaPayloads } from "./run/tool-media-payloads.js";
 import type { EmbeddedRunAttemptResult } from "./run/types.js";
+import { completePendingEmbeddedRun } from "./runs.js";
 import {
   sessionLikelyHasOversizedToolResults,
   truncateOversizedToolResultsInSession,
@@ -612,6 +613,7 @@ export async function runEmbeddedPiAgent(
               fallbackConfigured,
               failoverReason: lastRetryFailoverReason,
             });
+            completePendingEmbeddedRun(params.sessionId, params.sessionKey);
             return handleRetryLimitExhaustion({
               message,
               decision: retryLimitDecision,
@@ -1192,6 +1194,7 @@ export async function runEmbeddedPiAgent(
               replayInvalid: resolveReplayInvalidForAttempt(),
               livenessState: "blocked",
             });
+            completePendingEmbeddedRun(params.sessionId, params.sessionKey);
             return {
               payloads: [
                 {

@@ -79,6 +79,7 @@ import {
 import {
   downgradeOpenAIFunctionCallReasoningPairs,
   isCloudCodeAssistFormatError,
+  isLikelyContextOverflowError,
   resolveBootstrapMaxChars,
   resolveBootstrapPromptTruncationWarningMode,
   resolveBootstrapTotalMaxChars,
@@ -1520,6 +1521,7 @@ export async function runEmbeddedAttempt(
         getCompactionCount,
       } = subscription;
 
+      let outerRetryPending = false;
       const queueHandle: EmbeddedPiQueueHandle & {
         kind: "embedded";
         cancel: (reason?: "user_abort" | "restart" | "superseded") => void;
@@ -1530,6 +1532,7 @@ export async function runEmbeddedAttempt(
         },
         isStreaming: () => activeSession.isStreaming,
         isCompacting: () => subscription.isCompacting(),
+        isRetrying: () => outerRetryPending,
         cancel: () => {
           abortRun();
         },
@@ -2310,6 +2313,18 @@ export async function runEmbeddedAttempt(
               : undefined,
         });
         anthropicPayloadLogger?.recordUsage(messagesSnapshot, promptError);
+
+        const assistantErrorCandidate = currentAttemptAssistant ?? lastAssistant;
+        const assistantOverflowText =
+          assistantErrorCandidate?.stopReason === "error"
+            ? assistantErrorCandidate.errorMessage?.trim()
+            : undefined;
+        outerRetryPending =
+          Boolean(preflightRecovery) ||
+          (promptErrorSource !== "compaction" &&
+            Boolean(promptError) &&
+            isLikelyContextOverflowError(formatErrorMessage(promptError))) ||
+          Boolean(assistantOverflowText && isLikelyContextOverflowError(assistantOverflowText));
 
         // Run agent_end hooks to allow plugins to analyze the conversation
         // This is fire-and-forget, so we don't await

@@ -238,4 +238,20 @@ describe("installToolResultContextGuard", () => {
 
     expectPiStyleTruncation(getToolResultText(transformed[0]));
   });
+
+  it("keeps a hard live cap even when the model context window is huge", async () => {
+    const agent = makeGuardableAgent();
+    const contextForNextCall = [makeToolResult("call_huge", "s".repeat(244_000))];
+
+    const transformed = (await applyGuardToContext(
+      agent,
+      contextForNextCall,
+      2_000_000,
+    )) as AgentMessage[];
+    const resultText = getToolResultText(transformed[0]);
+
+    expect(resultText.length).toBeLessThan(45_000);
+    expectPiStyleTruncation(resultText);
+    expect(getToolResultText(contextForNextCall[0])).toBe("s".repeat(244_000));
+  });
 });

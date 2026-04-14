@@ -9,6 +9,7 @@ import {
   __testing,
   abortEmbeddedPiRun,
   clearActiveEmbeddedRun,
+  completePendingEmbeddedRun,
   consumeEmbeddedRunModelSwitch,
   getActiveEmbeddedRunSnapshot,
   requestEmbeddedRunModelSwitch,
@@ -21,13 +22,14 @@ import {
 type RunHandle = Parameters<typeof setActiveEmbeddedRun>[1];
 
 function createRunHandle(
-  overrides: { isCompacting?: boolean; abort?: () => void } = {},
+  overrides: { isCompacting?: boolean; isRetrying?: boolean; abort?: () => void } = {},
 ): RunHandle {
   const abort = overrides.abort ?? (() => {});
   return {
     queueMessage: async () => {},
     isStreaming: () => true,
     isCompacting: () => overrides.isCompacting ?? false,
+    isRetrying: () => overrides.isRetrying ?? false,
     abort,
   };
 }
@@ -224,6 +226,79 @@ describe("pi-embedded runner run registry", () => {
       attemptId: "embedded:session-v2-retry:attempt:2",
       terminal: true,
     });
+  });
+
+  it("keeps logical run open when an attempt finished but outer retry is pending", () => {
+    const events: DiagnosticEvent[] = [];
+    const stop = onDiagnosticEvent((event) => {
+      if (event.type === "session.state") {
+        events.push(event);
+      }
+    });
+    const retryingHandle = createRunHandle({ isRetrying: true });
+    const terminalHandle = createRunHandle({ isRetrying: false });
+
+    try {
+      setActiveEmbeddedRun("session-outer-retry", retryingHandle, "agent:main:outer-retry");
+      clearActiveEmbeddedRun("session-outer-retry", retryingHandle, "agent:main:outer-retry");
+      setActiveEmbeddedRun("session-outer-retry", terminalHandle, "agent:main:outer-retry");
+      clearActiveEmbeddedRun("session-outer-retry", terminalHandle, "agent:main:outer-retry");
+    } finally {
+      stop();
+    }
+
+    const retryClear = events.find((event) => event.reason === "attempt_completed_retry_pending");
+    const finalClear = events.find((event) => event.reason === "run_completed");
+
+    expect(retryClear).toMatchObject({
+      state: "processing",
+      logicalRunId: "embedded:session-outer-retry",
+      attemptId: "embedded:session-outer-retry:attempt:1",
+      terminal: false,
+    });
+    expect(finalClear).toMatchObject({
+      state: "idle",
+      logicalRunId: "embedded:session-outer-retry",
+      attemptId: "embedded:session-outer-retry:attempt:2",
+      terminal: true,
+    });
+  });
+
+  it("can terminally complete a logical run left pending by an outer retry", () => {
+    const events: DiagnosticEvent[] = [];
+    const stop = onDiagnosticEvent((event) => {
+      if (event.type === "session.state") {
+        events.push(event);
+      }
+    });
+    const retryingHandle = createRunHandle({ isRetrying: true });
+
+    try {
+      setActiveEmbeddedRun("session-retry-failed", retryingHandle, "agent:main:retry-failed");
+      clearActiveEmbeddedRun("session-retry-failed", retryingHandle, "agent:main:retry-failed");
+      expect(completePendingEmbeddedRun("session-retry-failed", "agent:main:retry-failed")).toBe(
+        true,
+      );
+    } finally {
+      stop();
+    }
+
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        state: "processing",
+        reason: "attempt_completed_retry_pending",
+        terminal: false,
+      }),
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        state: "idle",
+        reason: "run_completed",
+        logicalRunId: "embedded:session-retry-failed",
+        attemptId: "embedded:session-retry-failed:attempt:1",
+        terminal: true,
+      }),
+    );
   });
 
   it("keeps strict logical-run waiters pending across compaction retry attempt cleanup", async () => {

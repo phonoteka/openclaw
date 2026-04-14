@@ -22,6 +22,7 @@ export type EmbeddedPiQueueHandle = {
   queueMessage: (text: string) => Promise<void>;
   isStreaming: () => boolean;
   isCompacting: () => boolean;
+  isRetrying?: () => boolean;
   cancel?: (reason?: "user_abort" | "restart" | "superseded") => void;
   abort: () => void;
 };
@@ -416,6 +417,36 @@ function clearEmbeddedRuntimeEventIds(sessionId: string): void {
   ACTIVE_EMBEDDED_RUN_ATTEMPT_IDS_BY_SESSION_ID.delete(sessionId);
 }
 
+export function completePendingEmbeddedRun(sessionId: string, sessionKey?: string): boolean {
+  if (ACTIVE_EMBEDDED_RUNS.has(sessionId)) {
+    return false;
+  }
+
+  const logicalRunId = ACTIVE_EMBEDDED_RUN_LOGICAL_IDS_BY_SESSION_ID.get(sessionId);
+  if (!logicalRunId) {
+    return false;
+  }
+
+  const attemptId =
+    ACTIVE_EMBEDDED_RUN_ATTEMPT_IDS_BY_SESSION_ID.get(sessionId) ??
+    `${logicalRunId}:attempt:${ACTIVE_EMBEDDED_RUN_ATTEMPT_COUNTS_BY_SESSION_ID.get(sessionId) ?? 1}`;
+  ACTIVE_EMBEDDED_RUN_SNAPSHOTS.delete(sessionId);
+  EMBEDDED_RUN_MODEL_SWITCH_REQUESTS.delete(sessionId);
+  clearActiveRunSessionKeys(sessionId, sessionKey);
+  logSessionStateChange({
+    sessionId,
+    sessionKey,
+    state: "idle",
+    reason: "run_completed",
+    logicalRunId,
+    attemptId,
+    terminal: true,
+  });
+  clearEmbeddedRuntimeEventIds(sessionId);
+  notifyEmbeddedRunEnded(sessionId);
+  return true;
+}
+
 export function setActiveEmbeddedRun(
   sessionId: string,
   handle: EmbeddedPiQueueHandle,
@@ -456,6 +487,8 @@ export function clearActiveEmbeddedRun(
 ) {
   if (ACTIVE_EMBEDDED_RUNS.get(sessionId) === handle) {
     const compactingForRetry = handle.isCompacting();
+    const retryingAfterAttempt = !compactingForRetry && handle.isRetrying?.() === true;
+    const retrying = compactingForRetry || retryingAfterAttempt;
     const runtimeEventIds = currentEmbeddedRuntimeEventIds(sessionId);
     ACTIVE_EMBEDDED_RUNS.delete(sessionId);
     ACTIVE_EMBEDDED_RUN_SNAPSHOTS.delete(sessionId);
@@ -464,19 +497,23 @@ export function clearActiveEmbeddedRun(
     logSessionStateChange({
       sessionId,
       sessionKey,
-      state: compactingForRetry ? "processing" : "idle",
-      reason: compactingForRetry ? "attempt_completed_compaction_retry" : "run_completed",
+      state: retrying ? "processing" : "idle",
+      reason: compactingForRetry
+        ? "attempt_completed_compaction_retry"
+        : retryingAfterAttempt
+          ? "attempt_completed_retry_pending"
+          : "run_completed",
       logicalRunId: runtimeEventIds.logicalRunId,
       attemptId: runtimeEventIds.attemptId,
-      terminal: !compactingForRetry,
+      terminal: !retrying,
     });
-    if (!compactingForRetry) {
+    if (!retrying) {
       clearEmbeddedRuntimeEventIds(sessionId);
     }
     if (!sessionId.startsWith("probe-")) {
       diag.debug(`run cleared: sessionId=${sessionId} totalActive=${ACTIVE_EMBEDDED_RUNS.size}`);
     }
-    if (!compactingForRetry || !isLogicalRunTerminalStrictEnabled()) {
+    if (!retrying || !isLogicalRunTerminalStrictEnabled()) {
       notifyEmbeddedRunEnded(sessionId);
     }
   } else {
