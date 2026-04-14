@@ -4,6 +4,7 @@ import {
   buildOpenClawSubagentSupervisorInputs,
   createEmptySubagentLivenessWatchdogState,
   planSubagentLivenessWatchdogActions,
+  resolveSubagentLivenessWatchdogPolicy,
 } from "./subagent-liveness-watchdog.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
@@ -31,6 +32,20 @@ describe("subagent liveness watchdog", () => {
     });
 
     expect(actions).toEqual([]);
+  });
+
+  it("allows the generic supervisor env flag to enable the policy", () => {
+    const old = process.env.OPENCLAW_SUBAGENT_SUPERVISOR;
+    process.env.OPENCLAW_SUBAGENT_SUPERVISOR = "1";
+    try {
+      expect(resolveSubagentLivenessWatchdogPolicy().enabled).toBe(true);
+    } finally {
+      if (old === undefined) {
+        delete process.env.OPENCLAW_SUBAGENT_SUPERVISOR;
+      } else {
+        process.env.OPENCLAW_SUBAGENT_SUPERVISOR = old;
+      }
+    }
   });
 
   it("plans one soft prompt for stale active runs", () => {
@@ -223,6 +238,83 @@ describe("subagent liveness watchdog", () => {
         controllerSessionKey: "agent:main:main",
         providerId: "session-store",
         subjectId: "agent:main:subagent:diagnostic",
+      },
+    ]);
+  });
+
+  it("can report visible active children with an explicit wait action", () => {
+    const actions = planSubagentLivenessWatchdogActions({
+      runs: [makeRun({ createdAt: NOW - 60_000 })],
+      policy: { enabled: true },
+      includeWaitActions: true,
+      now: NOW,
+    });
+
+    expect(actions).toMatchObject([
+      {
+        kind: "wait_child",
+        reason: "active_run_waiting",
+        runId: "run-1",
+        childSessionKey: "agent:worker:subagent:child-1",
+      },
+    ]);
+  });
+
+  it("nudges the controller for stale spawned child lock observations before hard abort", () => {
+    const actions = planSubagentLivenessWatchdogActions({
+      runs: [makeRun({ createdAt: NOW - 5 * 60_000 })],
+      annotationsByRunId: {
+        "run-1": {
+          providerId: "session-store",
+          subjectId: "agent:worker:subagent:child-1",
+          lock: {
+            state: "stale",
+            lockPath: "/tmp/child.jsonl.lock",
+            ageMs: 20 * 60_000,
+            staleReasons: ["dead-pid"],
+          },
+          controllerNudgeText: "stale lock needs reconciliation",
+        },
+      },
+      policy: { enabled: true },
+      now: NOW,
+    });
+
+    expect(actions).toMatchObject([
+      {
+        kind: "nudge_controller",
+        reason: "active_run_stale_lock",
+        message: "stale lock needs reconciliation",
+        childSessionKey: "agent:worker:subagent:child-1",
+      },
+    ]);
+  });
+
+  it("plans terminal reconciliation when a tombstone observes terminal state for an active-looking child", () => {
+    const actions = planSubagentLivenessWatchdogActions({
+      runs: [makeRun({ createdAt: NOW - 5 * 60_000 })],
+      annotationsByRunId: {
+        "run-1": {
+          providerId: "terminal-tombstone",
+          subjectId: "run-1",
+          operationalState: "terminal",
+          terminal: {
+            source: "terminal-tombstone",
+            status: "completed",
+            observedAt: NOW - 30_000,
+          },
+        },
+      },
+      policy: { enabled: true },
+      now: NOW,
+    });
+
+    expect(actions).toMatchObject([
+      {
+        kind: "reconcile_terminal",
+        reason: "terminal_observation_requires_reconcile",
+        providerId: "terminal-tombstone",
+        subjectId: "run-1",
       },
     ]);
   });

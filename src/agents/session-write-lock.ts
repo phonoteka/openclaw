@@ -465,6 +465,32 @@ export async function cleanStaleLockFiles(params: {
   return { locks, cleaned };
 }
 
+export async function inspectSessionWriteLock(params: {
+  sessionFile: string;
+  staleMs?: number;
+  nowMs?: number;
+}): Promise<SessionLockInspection | null> {
+  const sessionFile = path.resolve(params.sessionFile);
+  const lockPath = `${sessionFile}.lock`;
+  try {
+    await fs.stat(lockPath);
+  } catch (error) {
+    const code = (error as { code?: string } | null)?.code;
+    if (code === "ENOENT") {
+      return null;
+    }
+    throw error;
+  }
+  const staleMs = resolvePositiveMs(params.staleMs, DEFAULT_STALE_MS);
+  const nowMs = params.nowMs ?? Date.now();
+  const payload = await readLockPayload(lockPath);
+  return {
+    lockPath,
+    ...inspectLockPayload(payload, staleMs, nowMs),
+    removed: false,
+  };
+}
+
 export async function acquireSessionWriteLock(params: {
   sessionFile: string;
   timeoutMs?: number;

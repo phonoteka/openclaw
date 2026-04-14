@@ -5,6 +5,7 @@ import { resolveSubagentRegistryPath } from "./subagent-registry.store.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
 export const SUBAGENT_LIVENESS_WATCHDOG_STATE_VERSION = 1 as const;
+export const OPENCLAW_SUBAGENT_SUPERVISOR_ENV = "OPENCLAW_SUBAGENT_SUPERVISOR";
 
 export const DEFAULT_SUBAGENT_LIVENESS_WATCHDOG_POLICY = {
   enabled: false,
@@ -31,6 +32,9 @@ export type SubagentLivenessWatchdogRunAnnotation = {
   subjectId?: string;
   label?: string;
   operationalState?: "active" | "terminal" | "paused" | "waiting_human";
+  lock?: OpenClawSubagentSupervisorLockObservation;
+  terminal?: OpenClawSubagentSupervisorTerminalObservation;
+  sidecars?: OpenClawSubagentSupervisorSidecarObservation[];
   orphan?: boolean;
   requiresParentFollowup?: boolean;
   controllerSessionKey?: string;
@@ -57,17 +61,22 @@ export type SubagentLivenessWatchdogState = {
 };
 
 export type SubagentLivenessWatchdogActionKind =
+  | "wait_child"
   | "soft_prompt_child"
   | "hard_abort_child"
   | "nudge_controller"
+  | "reconcile_terminal"
   | "record_orphan"
   | "escalate_controller";
 
 export type SubagentLivenessWatchdogReason =
+  | "active_run_waiting"
   | "active_run_soft_timeout"
   | "active_run_hard_timeout"
+  | "active_run_stale_lock"
   | "active_run_abort_cap_reached"
   | "active_run_orphan"
+  | "terminal_observation_requires_reconcile"
   | "ended_run_needs_parent_followup";
 
 export type SubagentLivenessWatchdogAction = {
@@ -89,11 +98,37 @@ export type OpenClawSubagentSupervisorInputs = {
   annotationsByRunId: Record<string, SubagentLivenessWatchdogRunAnnotation>;
 };
 
+export type OpenClawSubagentSupervisorLockObservation = {
+  state: "none" | "held" | "stale";
+  lockPath?: string;
+  ageMs?: number | null;
+  pid?: number | null;
+  pidAlive?: boolean;
+  staleReasons?: string[];
+};
+
+export type OpenClawSubagentSupervisorTerminalObservation = {
+  source: "terminal-tombstone" | "parent-inbox" | "session-store" | "trace";
+  status: "completed" | "failed" | "killed" | "timeout" | "unknown";
+  observedAt?: number;
+  idempotencyKey?: string;
+};
+
+export type OpenClawSubagentSupervisorSidecarObservation = {
+  source: "cron" | "systemd" | "proof-loop-sidecar" | "external";
+  status: "healthy" | "stale" | "missing" | "disabled";
+  observedAt?: number;
+  detail?: string;
+};
+
 export function resolveSubagentLivenessWatchdogPolicy(
   policy?: SubagentLivenessWatchdogPolicy,
 ): ResolvedSubagentLivenessWatchdogPolicy {
   return {
-    enabled: policy?.enabled ?? DEFAULT_SUBAGENT_LIVENESS_WATCHDOG_POLICY.enabled,
+    enabled:
+      policy?.enabled ??
+      isOpenClawSubagentSupervisorEnabled() ??
+      DEFAULT_SUBAGENT_LIVENESS_WATCHDOG_POLICY.enabled,
     softTimeoutSeconds: normalizeNonNegativeSeconds(
       policy?.softTimeoutSeconds,
       DEFAULT_SUBAGENT_LIVENESS_WATCHDOG_POLICY.softTimeoutSeconds,
@@ -115,6 +150,16 @@ export function resolveSubagentLivenessWatchdogPolicy(
       DEFAULT_SUBAGENT_LIVENESS_WATCHDOG_POLICY.controllerNudgeCooldownSeconds,
     ),
   };
+}
+
+export function isOpenClawSubagentSupervisorEnabled(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean | undefined {
+  const raw = env[OPENCLAW_SUBAGENT_SUPERVISOR_ENV]?.trim().toLowerCase();
+  if (!raw) {
+    return undefined;
+  }
+  return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
 }
 
 export function createEmptySubagentLivenessWatchdogState(): SubagentLivenessWatchdogState {
@@ -153,6 +198,7 @@ export function planSubagentLivenessWatchdogActions(params: {
   state?: SubagentLivenessWatchdogState;
   policy?: SubagentLivenessWatchdogPolicy;
   annotationsByRunId?: Record<string, SubagentLivenessWatchdogRunAnnotation | undefined>;
+  includeWaitActions?: boolean;
   now?: number;
 }): SubagentLivenessWatchdogAction[] {
   const policy = resolveSubagentLivenessWatchdogPolicy(params.policy);
@@ -173,7 +219,28 @@ export function planSubagentLivenessWatchdogActions(params: {
     }
 
     const annotation = params.annotationsByRunId?.[runId];
-    if (annotation?.operationalState === "terminal" || annotation?.operationalState === "paused") {
+    if (annotation?.operationalState === "terminal" || annotation?.terminal) {
+      if (!run.endedAt) {
+        actions.push({
+          runId,
+          childSessionKey,
+          controllerSessionKey:
+            annotation?.controllerSessionKey?.trim() ||
+            run.controllerSessionKey?.trim() ||
+            run.requesterSessionKey?.trim(),
+          requesterSessionKey: run.requesterSessionKey?.trim() || undefined,
+          providerId: annotation?.providerId,
+          subjectId: annotation?.subjectId,
+          label: annotation?.label ?? run.label,
+          kind: "reconcile_terminal",
+          reason: "terminal_observation_requires_reconcile",
+          message: annotation?.controllerNudgeText,
+          ageMs: Math.max(0, now - resolveRunCreatedAt(run)),
+        });
+      }
+      continue;
+    }
+    if (annotation?.operationalState === "paused") {
       continue;
     }
     if (annotation?.operationalState === "waiting_human") {
@@ -199,6 +266,18 @@ export function planSubagentLivenessWatchdogActions(params: {
     };
 
     if (!run.endedAt) {
+      if (annotation?.lock?.state === "stale" && isControllerNudgeEligible(runState, policy, now)) {
+        actions.push({
+          ...common,
+          kind: "nudge_controller",
+          reason: "active_run_stale_lock",
+          message:
+            annotation.controllerNudgeText ??
+            buildStaleLockNudgeMessage(childSessionKey, annotation.lock),
+        });
+        continue;
+      }
+
       if (
         annotation?.orphan === true &&
         ageMs >= policy.orphanTimeoutSeconds * 1_000 &&
@@ -247,6 +326,14 @@ export function planSubagentLivenessWatchdogActions(params: {
           message: annotation?.controllerNudgeText,
         });
       }
+      if (params.includeWaitActions) {
+        actions.push({
+          ...common,
+          kind: "wait_child",
+          reason: "active_run_waiting",
+          message: annotation?.controllerNudgeText,
+        });
+      }
       continue;
     }
 
@@ -267,6 +354,18 @@ export function buildOpenClawSubagentSupervisorInputs(params: {
   registryRuns?: SubagentRunRecord[];
   sessions?: Record<string, Partial<SessionEntry> | undefined>;
   annotationsByRunId?: Record<string, SubagentLivenessWatchdogRunAnnotation | undefined>;
+  lockObservationsBySessionKey?: Record<
+    string,
+    OpenClawSubagentSupervisorLockObservation | undefined
+  >;
+  terminalObservationsByRunId?: Record<
+    string,
+    OpenClawSubagentSupervisorTerminalObservation | undefined
+  >;
+  sidecarObservationsByRunId?: Record<
+    string,
+    OpenClawSubagentSupervisorSidecarObservation[] | undefined
+  >;
 }): OpenClawSubagentSupervisorInputs {
   const registryRuns = params.registryRuns ?? [];
   const runs: SubagentRunRecord[] = [...registryRuns];
@@ -303,6 +402,11 @@ export function buildOpenClawSubagentSupervisorInputs(params: {
       providerId: annotationsByRunId[runId]?.providerId ?? "session-store",
       subjectId: annotationsByRunId[runId]?.subjectId ?? childSessionKey,
       controllerSessionKey,
+      lock:
+        annotationsByRunId[runId]?.lock ?? params.lockObservationsBySessionKey?.[childSessionKey],
+      terminal: annotationsByRunId[runId]?.terminal ?? params.terminalObservationsByRunId?.[runId],
+      sidecars:
+        annotationsByRunId[runId]?.sidecars ?? params.sidecarObservationsByRunId?.[runId] ?? [],
       operationalState:
         annotationsByRunId[runId]?.operationalState ?? resolveSessionOperationalState(entry),
       requiresParentFollowup:
@@ -452,6 +556,15 @@ function isControllerNudgeEligible(
     return true;
   }
   return now - state.controllerNudgedAt >= policy.controllerNudgeCooldownSeconds * 1_000;
+}
+
+function buildStaleLockNudgeMessage(
+  childSessionKey: string,
+  lock: OpenClawSubagentSupervisorLockObservation,
+): string {
+  const reasons = lock.staleReasons?.length ? ` (${lock.staleReasons.join(", ")})` : "";
+  const location = lock.lockPath ? ` at ${lock.lockPath}` : "";
+  return `Subagent supervisor: ${childSessionKey} has a stale session lock${location}${reasons}; reconcile before aborting.`;
 }
 
 function normalizeNonNegativeSeconds(value: unknown, fallback: number): number {

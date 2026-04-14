@@ -3,6 +3,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { callGateway } from "../gateway/call.js";
 import { loadCombinedSessionStoreForGateway } from "../gateway/session-utils.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { inspectSessionWriteLock } from "./session-write-lock.js";
 import { killSubagentRunAdmin } from "./subagent-control.js";
 import {
   applySubagentLivenessWatchdogAction,
@@ -16,6 +17,7 @@ import {
   type SubagentLivenessWatchdogRunAnnotation,
   type SubagentLivenessWatchdogState,
   type OpenClawSubagentSupervisorInputs,
+  type OpenClawSubagentSupervisorLockObservation,
 } from "./subagent-liveness-watchdog.js";
 import { loadSubagentRegistryFromDisk } from "./subagent-registry.store.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
@@ -25,7 +27,7 @@ export type SubagentLivenessWatchdogRunnerDeps = {
   loadSupervisorInputs?: (params: {
     cfg: OpenClawConfig;
     registryRuns: SubagentRunRecord[];
-  }) => OpenClawSubagentSupervisorInputs;
+  }) => OpenClawSubagentSupervisorInputs | Promise<OpenClawSubagentSupervisorInputs>;
   loadState?: () => SubagentLivenessWatchdogState;
   saveState?: (state: SubagentLivenessWatchdogState) => void;
   sendSession?: (params: {
@@ -102,17 +104,16 @@ export async function runSubagentLivenessWatchdogOnce(params: {
   cfg: OpenClawConfig;
   policy?: SubagentLivenessWatchdogPolicy;
   annotationsByRunId?: Record<string, SubagentLivenessWatchdogRunAnnotation | undefined>;
+  reportOnly?: boolean;
+  includeWaitActions?: boolean;
   deps?: SubagentLivenessWatchdogRunnerDeps;
 }): Promise<SubagentLivenessWatchdogRunResult> {
   const deps = params.deps ?? {};
   const now = deps.now?.() ?? Date.now();
   const registryRuns = deps.loadRuns?.() ?? Array.from(loadSubagentRegistryFromDisk().values());
-  const supervisorInputs =
-    deps.loadSupervisorInputs?.({ cfg: params.cfg, registryRuns }) ??
-    buildOpenClawSubagentSupervisorInputs({
-      registryRuns,
-      sessions: loadCombinedSessionStoreForGateway(params.cfg).store,
-    });
+  const supervisorInputs = deps.loadSupervisorInputs
+    ? await deps.loadSupervisorInputs({ cfg: params.cfg, registryRuns })
+    : await buildDefaultOpenClawSubagentSupervisorInputs(params.cfg, registryRuns);
   let state = deps.loadState?.() ?? loadSubagentLivenessWatchdogStateFromDisk();
   const planned = planSubagentLivenessWatchdogActions({
     runs: supervisorInputs.runs,
@@ -122,22 +123,25 @@ export async function runSubagentLivenessWatchdogOnce(params: {
       ...supervisorInputs.annotationsByRunId,
       ...params.annotationsByRunId,
     },
+    includeWaitActions: params.includeWaitActions,
     now,
   });
 
   const executed: SubagentLivenessWatchdogAction[] = [];
   const errors: Array<{ action: SubagentLivenessWatchdogAction; error: string }> = [];
-  for (const action of planned) {
-    try {
-      await executeSubagentLivenessWatchdogAction({
-        cfg: params.cfg,
-        action,
-        deps,
-      });
-      state = applySubagentLivenessWatchdogAction(state, action, now);
-      executed.push(action);
-    } catch (error) {
-      errors.push({ action, error: formatErrorMessage(error) });
+  if (!params.reportOnly) {
+    for (const action of planned) {
+      try {
+        await executeSubagentLivenessWatchdogAction({
+          cfg: params.cfg,
+          action,
+          deps,
+        });
+        state = applySubagentLivenessWatchdogAction(state, action, now);
+        executed.push(action);
+      } catch (error) {
+        errors.push({ action, error: formatErrorMessage(error) });
+      }
     }
   }
 
@@ -159,6 +163,9 @@ async function executeSubagentLivenessWatchdogAction(params: {
   deps: SubagentLivenessWatchdogRunnerDeps;
 }) {
   const action = params.action;
+  if (action.kind === "wait_child" || action.kind === "reconcile_terminal") {
+    return;
+  }
   if (action.kind === "record_orphan") {
     return;
   }
@@ -190,6 +197,43 @@ async function executeSubagentLivenessWatchdogAction(params: {
     message: action.message ?? buildDefaultWatchdogMessage(action),
     idempotencyKey: buildActionIdempotencyKey(action),
   });
+}
+
+async function buildDefaultOpenClawSubagentSupervisorInputs(
+  cfg: OpenClawConfig,
+  registryRuns: SubagentRunRecord[],
+): Promise<OpenClawSubagentSupervisorInputs> {
+  const sessions = loadCombinedSessionStoreForGateway(cfg).store;
+  const lockObservationsBySessionKey = await buildSessionLockObservations(sessions);
+  return buildOpenClawSubagentSupervisorInputs({
+    registryRuns,
+    sessions,
+    lockObservationsBySessionKey,
+  });
+}
+
+async function buildSessionLockObservations(
+  sessions: Record<string, { sessionFile?: string } | undefined>,
+): Promise<Record<string, OpenClawSubagentSupervisorLockObservation>> {
+  const out: Record<string, OpenClawSubagentSupervisorLockObservation> = {};
+  for (const [sessionKey, entry] of Object.entries(sessions)) {
+    if (!entry?.sessionFile) {
+      continue;
+    }
+    const inspection = await inspectSessionWriteLock({ sessionFile: entry.sessionFile });
+    if (!inspection) {
+      continue;
+    }
+    out[sessionKey] = {
+      state: inspection.stale ? "stale" : "held",
+      lockPath: inspection.lockPath,
+      ageMs: inspection.ageMs,
+      pid: inspection.pid,
+      pidAlive: inspection.pidAlive,
+      staleReasons: inspection.staleReasons,
+    };
+  }
+  return out;
 }
 
 async function sendWatchdogMessage(params: {

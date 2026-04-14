@@ -123,4 +123,40 @@ describe("subagent liveness watchdog runner", () => {
       }),
     );
   });
+
+  it("supports report-only supervisor runs without sending nudges or aborts", async () => {
+    const sendSession = vi.fn(async () => {});
+    const abortSubagent = vi.fn(async () => {});
+    const saveState = vi.fn();
+
+    const result = await runSubagentLivenessWatchdogOnce({
+      cfg: { agents: { defaults: { subagents: { watchdog: { enabled: true } } } } },
+      reportOnly: true,
+      includeWaitActions: true,
+      annotationsByRunId: {
+        "run-1": {
+          lock: {
+            state: "stale",
+            lockPath: "/tmp/child.jsonl.lock",
+            ageMs: 20 * 60_000,
+            staleReasons: ["dead-pid"],
+          },
+        },
+      },
+      deps: {
+        now: () => NOW,
+        loadRuns: () => [makeRun({ createdAt: NOW - 5 * 60_000 })],
+        loadState: createEmptySubagentLivenessWatchdogState,
+        saveState,
+        sendSession,
+        abortSubagent,
+      },
+    });
+
+    expect(result.planned).toMatchObject([{ kind: "nudge_controller" }]);
+    expect(result.executed).toEqual([]);
+    expect(sendSession).not.toHaveBeenCalled();
+    expect(abortSubagent).not.toHaveBeenCalled();
+    expect(saveState).toHaveBeenCalledWith(expect.objectContaining({ lastInspectAt: NOW }));
+  });
 });
