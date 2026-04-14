@@ -27,15 +27,14 @@ export function isSqliteVecDiagRateLimitEnabled(
   env: Record<string, string | undefined> = process.env,
 ): boolean {
   const raw = env[SQLITE_VEC_DIAG_RATE_LIMIT_ENV]?.trim().toLowerCase();
-  const healthRaw = env[MEMORY_DEGRADED_HEALTH_ENV]?.trim().toLowerCase();
-  return (
-    raw === "1" ||
-    raw === "true" ||
-    raw === "yes" ||
-    healthRaw === "1" ||
-    healthRaw === "true" ||
-    healthRaw === "yes"
-  );
+  return raw === "1" || raw === "true" || raw === "yes" || isMemoryDegradedHealthEnabled(env);
+}
+
+export function isMemoryDegradedHealthEnabled(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  const raw = env[MEMORY_DEGRADED_HEALTH_ENV]?.trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes";
 }
 
 function buildCauseKey(report: SqliteVecUnavailableReport): string {

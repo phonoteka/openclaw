@@ -63,13 +63,26 @@ import {
   resolveMemorySourceExistingHash,
 } from "./manager-source-state.js";
 import { runMemoryTargetedSessionSync } from "./manager-targeted-sync.js";
-import { createSqliteVecUnavailableReporter } from "./sqlite-vec-diagnostics.js";
+import {
+  createSqliteVecUnavailableReporter,
+  isMemoryDegradedHealthEnabled,
+} from "./sqlite-vec-diagnostics.js";
 
 type MemorySyncProgressState = {
   completed: number;
   total: number;
   label?: string;
   report: (update: MemorySyncProgressUpdate) => void;
+};
+
+type SqliteVecDegradedHealth = {
+  condition: "memory.sqlite_vec.unavailable";
+  state: "degraded";
+  affectedFiles: number;
+  samplePaths: string[];
+  fallback: "fts";
+  error?: string;
+  extensionPath?: string;
 };
 
 const META_KEY = "memory_index_meta_v1";
@@ -79,6 +92,7 @@ const EMBEDDING_CACHE_TABLE = "embedding_cache";
 const SESSION_DIRTY_DEBOUNCE_MS = 5000;
 const SESSION_DELTA_READ_CHUNK_BYTES = 64 * 1024;
 const VECTOR_LOAD_TIMEOUT_MS = 30_000;
+const SQLITE_VEC_DEGRADED_SAMPLE_PATH_LIMIT = 5;
 const IGNORED_MEMORY_WATCH_DIR_NAMES = new Set([
   ".git",
   "node_modules",
@@ -149,6 +163,7 @@ export abstract class MemoryManagerSyncOps {
     loadError?: string;
     dims?: number;
   };
+  protected vectorDegradedHealth: SqliteVecDegradedHealth | undefined;
   protected readonly fts: {
     enabled: boolean;
     available: boolean;
@@ -247,6 +262,7 @@ export abstract class MemoryManagerSyncOps {
       }
       this.vector.extensionPath = loaded.extensionPath;
       this.vector.available = true;
+      this.vectorDegradedHealth = undefined;
       return true;
     } catch (err) {
       const message = formatErrorMessage(err);
@@ -261,6 +277,34 @@ export abstract class MemoryManagerSyncOps {
       });
       return false;
     }
+  }
+
+  protected recordSqliteVecDegradedFile(entryPath: string): void {
+    if (!isMemoryDegradedHealthEnabled()) {
+      return;
+    }
+    this.vector.available = false;
+    const existing = this.vectorDegradedHealth;
+    const samplePaths = existing?.samplePaths ? [...existing.samplePaths] : [];
+    if (
+      !samplePaths.includes(entryPath) &&
+      samplePaths.length < SQLITE_VEC_DEGRADED_SAMPLE_PATH_LIMIT
+    ) {
+      samplePaths.push(entryPath);
+    }
+    this.vectorDegradedHealth = {
+      condition: "memory.sqlite_vec.unavailable",
+      state: "degraded",
+      affectedFiles: (existing?.affectedFiles ?? 0) + 1,
+      samplePaths,
+      fallback: "fts",
+      error: this.vector.loadError,
+      extensionPath: this.vector.extensionPath,
+    };
+  }
+
+  protected clearSqliteVecDegradedHealth(): void {
+    this.vectorDegradedHealth = undefined;
   }
 
   private ensureVectorTable(dimensions: number): void {
@@ -745,6 +789,16 @@ export abstract class MemoryManagerSyncOps {
       }
     });
     await runWithConcurrency(tasks, this.getIndexConcurrency());
+    if (
+      this.vector.enabled &&
+      this.vector.available === false &&
+      fileEntries.length > 0 &&
+      !this.vectorDegradedHealth
+    ) {
+      for (const entry of fileEntries) {
+        this.recordSqliteVecDegradedFile(entry.path);
+      }
+    }
 
     for (const stale of existingRows) {
       if (activePaths.has(stale.path)) {
@@ -1140,6 +1194,7 @@ export abstract class MemoryManagerSyncOps {
       vectorLoadError: this.vector.loadError,
       vectorDims: this.vector.dims,
       vectorReady: this.vectorReady,
+      vectorDegradedHealth: this.vectorDegradedHealth,
     };
 
     const restoreOriginalState = () => {
@@ -1154,12 +1209,14 @@ export abstract class MemoryManagerSyncOps {
       this.vector.loadError = originalState.vectorLoadError;
       this.vector.dims = originalState.vectorDims;
       this.vectorReady = originalDbClosed ? null : originalState.vectorReady;
+      this.vectorDegradedHealth = originalDbClosed ? undefined : originalState.vectorDegradedHealth;
     };
 
     this.db = tempDb;
     this.vectorReady = null;
     this.vector.available = null;
     this.vector.loadError = undefined;
+    this.clearSqliteVecDegradedHealth();
     this.vector.dims = undefined;
     this.fts.available = false;
     this.fts.loadError = undefined;
@@ -1227,10 +1284,13 @@ export abstract class MemoryManagerSyncOps {
         },
       });
 
+      const degradedHealth = this.vectorDegradedHealth;
+      const degradedLoadError = this.vector.loadError;
       this.db = openMemoryDatabaseAtPath(dbPath, this.settings.store.vector.enabled);
       this.vectorReady = null;
-      this.vector.available = null;
-      this.vector.loadError = undefined;
+      this.vector.available = degradedHealth ? false : null;
+      this.vector.loadError = degradedLoadError;
+      this.vectorDegradedHealth = degradedHealth;
       this.ensureSchema();
       this.vector.dims = nextMeta?.vectorDims;
     } catch (err) {
@@ -1309,6 +1369,7 @@ export abstract class MemoryManagerSyncOps {
     this.ensureSchema();
     this.dropVectorTable();
     this.vector.dims = undefined;
+    this.clearSqliteVecDegradedHealth();
     this.sessionsDirtyFiles.clear();
   }
 

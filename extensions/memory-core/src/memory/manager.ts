@@ -762,6 +762,7 @@ export class MemoryIndexManager extends MemoryManagerEmbeddingOps implements Mem
         extensionPath: this.vector.extensionPath,
         loadError: this.vector.loadError,
         dims: this.vector.dims,
+        degradedHealth: this.vector.available === false ? this.vectorDegradedHealth : undefined,
       },
       batch: {
         enabled: this.batch.enabled,

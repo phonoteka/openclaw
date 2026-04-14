@@ -198,6 +198,7 @@ describe("memory index", () => {
     minScore?: number;
     onSearch?: boolean;
     hybrid?: { enabled: boolean; vectorWeight?: number; textWeight?: number };
+    vectorExtensionPath?: string;
   }): TestCfg {
     return {
       agents: {
@@ -207,7 +208,13 @@ describe("memory index", () => {
             provider: params.provider ?? "openai",
             model: params.model ?? "mock-embed",
             outputDimensionality: params.outputDimensionality,
-            store: { path: params.storePath, vector: { enabled: params.vectorEnabled ?? false } },
+            store: {
+              path: params.storePath,
+              vector: {
+                enabled: params.vectorEnabled ?? false,
+                extensionPath: params.vectorExtensionPath,
+              },
+            },
             // Perf: keep test indexes to a single chunk to reduce sqlite work.
             chunking: { tokens: 4000, overlap: 0 },
             sync: { watch: false, onSessionStart: false, onSearch: params.onSearch ?? true },
@@ -346,6 +353,39 @@ describe("memory index", () => {
     expect(status.vector?.enabled).toBe(true);
     expect(typeof status.vector?.available).toBe("boolean");
     expect(status.vector?.available).toBe(available);
+  });
+
+  it("projects sqlite-vec unavailability as one degraded vector health condition", async () => {
+    vi.stubEnv("OPENCLAW_MEMORY_DEGRADED_HEALTH", "1");
+    vi.stubEnv("OPENCLAW_TEST_MEMORY_UNSAFE_REINDEX", "0");
+
+    await fs.writeFile(path.join(memoryDir, "2026-01-13.md"), "# Log\nBeta memory line.");
+    await fs.writeFile(path.join(memoryDir, "2026-01-14.md"), "# Log\nGamma memory line.");
+
+    const cfg = createCfg({
+      storePath: indexVectorPath,
+      vectorEnabled: true,
+      vectorExtensionPath: "/definitely/missing/sqlite-vec.so",
+    });
+    const manager = await getPersistentManager(cfg);
+    await expect(manager.probeVectorAvailability()).resolves.toBe(false);
+    await manager.sync({ reason: "test" });
+
+    const status = manager.status();
+    expect(status.vector?.enabled).toBe(true);
+    expect(status.vector?.available).toBe(false);
+    expect(status.vector?.loadError).toContain("No such file or directory");
+    expect(status.vector?.degradedHealth).toMatchObject({
+      condition: "memory.sqlite_vec.unavailable",
+      state: "degraded",
+      fallback: "fts",
+      affectedFiles: 3,
+      samplePaths: expect.arrayContaining([
+        "memory/2026-01-12.md",
+        "memory/2026-01-13.md",
+        "memory/2026-01-14.md",
+      ]),
+    });
   });
 
   it("builds FTS index and returns search results when no embedding provider is available", async () => {

@@ -576,6 +576,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerSyncOps {
       }
     }
     if (this.vector.enabled && !vectorReady && chunks.length > 0) {
+      this.recordSqliteVecDegradedFile(entry.path);
       const errDetail = this.vector.loadError ? `: ${this.vector.loadError}` : "";
       if (isSqliteVecDiagRateLimitEnabled()) {
         sqliteVecFileWriteReporter.report({

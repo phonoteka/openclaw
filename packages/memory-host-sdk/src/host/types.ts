@@ -43,6 +43,15 @@ export type MemoryProviderStatus = {
     extensionPath?: string;
     loadError?: string;
     dims?: number;
+    degradedHealth?: {
+      condition: "memory.sqlite_vec.unavailable";
+      state: "degraded";
+      affectedFiles: number;
+      samplePaths: string[];
+      fallback: "fts" | "keyword" | "none";
+      error?: string;
+      extensionPath?: string;
+    };
   };
   batch?: {
     enabled: boolean;
