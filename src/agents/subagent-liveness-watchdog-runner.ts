@@ -1,10 +1,12 @@
 import crypto from "node:crypto";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { callGateway } from "../gateway/call.js";
+import { loadCombinedSessionStoreForGateway } from "../gateway/session-utils.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { killSubagentRunAdmin } from "./subagent-control.js";
 import {
   applySubagentLivenessWatchdogAction,
+  buildOpenClawSubagentSupervisorInputs,
   createEmptySubagentLivenessWatchdogState,
   loadSubagentLivenessWatchdogStateFromDisk,
   planSubagentLivenessWatchdogActions,
@@ -13,12 +15,17 @@ import {
   type SubagentLivenessWatchdogPolicy,
   type SubagentLivenessWatchdogRunAnnotation,
   type SubagentLivenessWatchdogState,
+  type OpenClawSubagentSupervisorInputs,
 } from "./subagent-liveness-watchdog.js";
 import { loadSubagentRegistryFromDisk } from "./subagent-registry.store.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
 export type SubagentLivenessWatchdogRunnerDeps = {
   loadRuns?: () => SubagentRunRecord[];
+  loadSupervisorInputs?: (params: {
+    cfg: OpenClawConfig;
+    registryRuns: SubagentRunRecord[];
+  }) => OpenClawSubagentSupervisorInputs;
   loadState?: () => SubagentLivenessWatchdogState;
   saveState?: (state: SubagentLivenessWatchdogState) => void;
   sendSession?: (params: {
@@ -99,13 +106,22 @@ export async function runSubagentLivenessWatchdogOnce(params: {
 }): Promise<SubagentLivenessWatchdogRunResult> {
   const deps = params.deps ?? {};
   const now = deps.now?.() ?? Date.now();
-  const runs = deps.loadRuns?.() ?? Array.from(loadSubagentRegistryFromDisk().values());
+  const registryRuns = deps.loadRuns?.() ?? Array.from(loadSubagentRegistryFromDisk().values());
+  const supervisorInputs =
+    deps.loadSupervisorInputs?.({ cfg: params.cfg, registryRuns }) ??
+    buildOpenClawSubagentSupervisorInputs({
+      registryRuns,
+      sessions: loadCombinedSessionStoreForGateway(params.cfg).store,
+    });
   let state = deps.loadState?.() ?? loadSubagentLivenessWatchdogStateFromDisk();
   const planned = planSubagentLivenessWatchdogActions({
-    runs,
+    runs: supervisorInputs.runs,
     state,
     policy: params.policy ?? params.cfg.agents?.defaults?.subagents?.watchdog,
-    annotationsByRunId: params.annotationsByRunId,
+    annotationsByRunId: {
+      ...supervisorInputs.annotationsByRunId,
+      ...params.annotationsByRunId,
+    },
     now,
   });
 

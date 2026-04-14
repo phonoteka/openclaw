@@ -18,6 +18,7 @@ import {
 import { createPendingToolCallState } from "./session-tool-result-state.js";
 import { makeMissingToolResult, sanitizeToolCallInputs } from "./session-transcript-repair.js";
 import { extractToolCallsFromAssistant, extractToolResultId } from "./tool-call-id.js";
+import { maybeShadowWriteToolOutputArtifact } from "./tool-output-artifact-shadow.js";
 
 /**
  * Truncate oversized text content blocks in a tool result message.
@@ -192,9 +193,19 @@ export function installSessionToolResultGuard(
         pendingState.delete(id);
       }
       const normalizedToolResult = normalizePersistedToolResultName(nextMessage, toolName);
+      const normalizedForPersistence = persistMessage(normalizedToolResult);
+      maybeShadowWriteToolOutputArtifact({
+        sessionManager,
+        message: normalizedForPersistence,
+        producer: {
+          toolCallId: id ?? undefined,
+          toolName,
+          isSynthetic: false,
+        },
+      });
       // Apply hard size cap before persistence to prevent oversized tool results
       // from consuming the entire context window on subsequent LLM calls.
-      const capped = capToolResultSize(persistMessage(normalizedToolResult));
+      const capped = capToolResultSize(normalizedForPersistence);
       const persisted = applyBeforeWriteHook(
         persistToolResult(capped, {
           toolCallId: id ?? undefined,

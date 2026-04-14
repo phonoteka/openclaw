@@ -86,9 +86,13 @@ export type DiagnosticSessionStateEvent = DiagnosticBaseEvent & {
   type: "session.state";
   sessionKey?: string;
   sessionId?: string;
+  parentSessionKey?: string;
+  logicalRunId?: string;
+  attemptId?: string;
   prevState?: DiagnosticSessionState;
   state: DiagnosticSessionState;
   reason?: string;
+  terminal?: boolean;
   queueDepth?: number;
 };
 
@@ -118,6 +122,9 @@ export type DiagnosticRunAttemptEvent = DiagnosticBaseEvent & {
   type: "run.attempt";
   sessionKey?: string;
   sessionId?: string;
+  parentSessionKey?: string;
+  logicalRunId?: string;
+  attemptId?: string;
   runId: string;
   attempt: number;
 };
@@ -147,6 +154,103 @@ export type DiagnosticToolLoopEvent = DiagnosticBaseEvent & {
   pairedToolName?: string;
 };
 
+export type DiagnosticCompactionQualityEvent = DiagnosticBaseEvent & {
+  type: "compaction.quality";
+  mode: "observe" | "enforce";
+  action: "report" | "reject";
+  reasonCodes: string[];
+  messageCount: number;
+  toolResultCount: number;
+  toolCallCount: number;
+  summaryChars: number;
+  latestAskPresent: boolean;
+  identifiersCount: number;
+};
+
+export type DiagnosticToolOutputArtifactShadowEvent = DiagnosticBaseEvent & {
+  type: "tool.output.artifact_shadow";
+  kind: "text";
+  digest: string;
+  sizeBytes: number;
+  sizeChars: number;
+  preview: string;
+  artifactPath: string;
+  manifestPath: string;
+  toolCallId?: string;
+  toolName?: string;
+  isSynthetic: boolean;
+};
+
+export type DiagnosticSubagentTerminalOrderEvent = DiagnosticBaseEvent & {
+  type: "subagent.terminal.order";
+  phase: "durable-commit" | "announce-attempt";
+  childRunId: string;
+  parentRunId: string;
+  requesterSessionKey: string;
+  childSessionKey: string;
+  completionSignalStatus?: string;
+  terminalStatus?: string;
+  endedAt?: number;
+  durableSessionTimingPersisted?: boolean;
+};
+
+export type DiagnosticSubagentTerminalEvent = DiagnosticBaseEvent & {
+  type: "subagent.terminal";
+  parentRunId: string;
+  subagentRunId: string;
+  requesterSessionKey: string;
+  childSessionKey: string;
+  terminalStatus: "completed" | "failed" | "killed" | "timeout" | "wait-retry-exhausted";
+  endedReason:
+    | "subagent-complete"
+    | "subagent-error"
+    | "subagent-killed"
+    | "subagent-timeout"
+    | "subagent-wait-retry-exhausted";
+  endedAt: number;
+  outputSummary: string;
+  artifactRefs?: string[];
+  completionSignalStatus?: string;
+  completionSignalPath?: string;
+  idempotencyKey: string;
+};
+
+export type DiagnosticPromptBudgetEvent = DiagnosticBaseEvent & {
+  type: "prompt.budget";
+  mode: "observe" | "enforce";
+  action: "report" | "reject";
+  runId: string;
+  sessionId: string;
+  sessionKey?: string;
+  provider: string;
+  modelId: string;
+  modelApi?: string;
+  messageCount: number;
+  promptChars: number;
+  systemPromptChars: number;
+  estimatedPromptTokens: number;
+  contextWindowTokens: number;
+  reserveTokens: number;
+  effectiveReserveTokens: number;
+  promptBudgetBeforeReserve: number;
+  overflowTokens: number;
+  toolResultReducibleChars: number;
+  route: string;
+  shouldCompact: boolean;
+  reductionStatus:
+    | "within_budget"
+    | "would_truncate_tool_results"
+    | "would_compact"
+    | "no_valid_reduction";
+  wouldBlock: boolean;
+  rejectionReason?: {
+    code: string;
+    message: string;
+    overflowTokens: number;
+    route: string;
+  };
+};
+
 export type DiagnosticEventPayload =
   | DiagnosticUsageEvent
   | DiagnosticWebhookReceivedEvent
@@ -160,7 +264,12 @@ export type DiagnosticEventPayload =
   | DiagnosticLaneDequeueEvent
   | DiagnosticRunAttemptEvent
   | DiagnosticHeartbeatEvent
-  | DiagnosticToolLoopEvent;
+  | DiagnosticToolLoopEvent
+  | DiagnosticCompactionQualityEvent
+  | DiagnosticToolOutputArtifactShadowEvent
+  | DiagnosticSubagentTerminalOrderEvent
+  | DiagnosticSubagentTerminalEvent
+  | DiagnosticPromptBudgetEvent;
 
 export type DiagnosticEventInput = DiagnosticEventPayload extends infer Event
   ? Event extends DiagnosticEventPayload

@@ -37,6 +37,10 @@ import {
 import { deleteMemoryFtsRows } from "./manager-fts-state.js";
 import { MemoryManagerSyncOps } from "./manager-sync-ops.js";
 import { replaceMemoryVectorRow } from "./manager-vector-write.js";
+import {
+  createSqliteVecUnavailableReporter,
+  isSqliteVecDiagRateLimitEnabled,
+} from "./sqlite-vec-diagnostics.js";
 
 const VECTOR_TABLE = "chunks_vec";
 const FTS_TABLE = "chunks_fts";
@@ -52,6 +56,9 @@ const EMBEDDING_BATCH_TIMEOUT_REMOTE_MS = 2 * 60_000;
 const EMBEDDING_BATCH_TIMEOUT_LOCAL_MS = 10 * 60_000;
 
 const log = createSubsystemLogger("memory");
+const sqliteVecFileWriteReporter = createSqliteVecUnavailableReporter({
+  warn: (message, meta) => log.warn(message, meta),
+});
 
 export abstract class MemoryManagerEmbeddingOps extends MemoryManagerSyncOps {
   protected abstract batchFailureCount: number;
@@ -570,9 +577,19 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerSyncOps {
     }
     if (this.vector.enabled && !vectorReady && chunks.length > 0) {
       const errDetail = this.vector.loadError ? `: ${this.vector.loadError}` : "";
-      log.warn(
-        `chunks written for ${entry.path} without vector embeddings — chunks_vec not updated (sqlite-vec unavailable${errDetail}). Vector recall degraded for this file.`,
-      );
+      if (isSqliteVecDiagRateLimitEnabled()) {
+        sqliteVecFileWriteReporter.report({
+          error: this.vector.loadError ?? "sqlite-vec unavailable during chunk write",
+          packageName: "sqlite-vec",
+          extensionPath: this.vector.extensionPath,
+          loadMethod: "package",
+          fallback: "fts",
+        });
+      } else {
+        log.warn(
+          `chunks written for ${entry.path} without vector embeddings — chunks_vec not updated (sqlite-vec unavailable${errDetail}). Vector recall degraded for this file.`,
+        );
+      }
     }
     this.upsertFileRecord(entry, source);
   }

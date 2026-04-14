@@ -5,6 +5,8 @@ import {
   acquireLocalHeavyCheckLockSync,
   applyLocalOxlintPolicy,
   applyLocalTsgoPolicy,
+  readTsgoProgressMs,
+  readTsgoTimeoutMs,
   shouldAcquireLocalHeavyCheckLockForOxlint,
   shouldAcquireLocalHeavyCheckLockForTsgo,
 } from "../../scripts/lib/local-heavy-check-runtime.mjs";
@@ -86,7 +88,7 @@ describe("local-heavy-check-runtime", () => {
     expect(shortFlag.args).toEqual(["-d"]);
   });
 
-  it("defaults local tsgo to throttled mode on roomy hosts", () => {
+  it("defaults local tsgo to full-speed mode on roomy hosts", () => {
     const { args, env } = applyLocalTsgoPolicy([], makeEnv(), ROOMY_HOST);
 
     expect(args).toEqual([
@@ -95,12 +97,9 @@ describe("local-heavy-check-runtime", () => {
       "--incremental",
       "--tsBuildInfoFile",
       ".artifacts/tsgo-cache/root.tsbuildinfo",
-      "--singleThreaded",
-      "--checkers",
-      "1",
     ]);
-    expect(env.GOGC).toBe("30");
-    expect(env.GOMEMLIMIT).toBe("3GiB");
+    expect(env.GOGC).toBeUndefined();
+    expect(env.GOMEMLIMIT).toBeUndefined();
   });
 
   it("uses the configured local tsgo build info file", () => {
@@ -184,6 +183,14 @@ describe("local-heavy-check-runtime", () => {
     expect(shouldAcquireLocalHeavyCheckLockForTsgo(["--showConfig"])).toBe(false);
   });
 
+  it("leaves tsgo metadata commands unmodified", () => {
+    const { args, env } = applyLocalTsgoPolicy(["--help"], makeEnv(), CONSTRAINED_HOST);
+
+    expect(args).toEqual(["--help"]);
+    expect(env.GOGC).toBeUndefined();
+    expect(env.GOMEMLIMIT).toBeUndefined();
+  });
+
   it("keeps the heavy-check lock for real tsgo runs", () => {
     expect(shouldAcquireLocalHeavyCheckLockForTsgo([])).toBe(true);
     expect(shouldAcquireLocalHeavyCheckLockForTsgo(["--extendedDiagnostics"])).toBe(true);
@@ -196,6 +203,55 @@ describe("local-heavy-check-runtime", () => {
         makeEnv({ OPENCLAW_TSGO_FORCE_LOCK: "1" }),
       ),
     ).toBe(true);
+  });
+
+  it("resolves local tsgo timeout and progress controls", () => {
+    expect(readTsgoTimeoutMs(makeEnv(), true)).toBe(300_000);
+    expect(readTsgoTimeoutMs(makeEnv({ OPENCLAW_TSGO_TIMEOUT_MS: "1234" }), true)).toBe(1234);
+    expect(readTsgoTimeoutMs(makeEnv({ OPENCLAW_TSGO_TIMEOUT_MS: "0" }), true)).toBe(0);
+    expect(readTsgoTimeoutMs(makeEnv({ OPENCLAW_LOCAL_CHECK: "0" }), true)).toBe(0);
+    expect(readTsgoProgressMs(makeEnv(), true)).toBe(15_000);
+    expect(readTsgoProgressMs(makeEnv({ OPENCLAW_TSGO_PROGRESS_MS: "250" }), true)).toBe(250);
+    expect(readTsgoProgressMs(makeEnv({ OPENCLAW_TSGO_PROGRESS_MS: "0" }), true)).toBe(0);
+  });
+
+  it("records child process details in the local heavy-check lock owner", () => {
+    const cwd = createTempDir("openclaw-heavy-check-owner-");
+    const release = acquireLocalHeavyCheckLockSync({
+      cwd,
+      env: makeEnv(),
+      toolName: "tsgo",
+      lockName: "tsgo-owner-test",
+      ownerDetails: {
+        args: ["--declaration", "false"],
+        mode: "full",
+      },
+    });
+
+    try {
+      release.updateOwner?.({
+        childPid: 12345,
+        timeoutMs: 300_000,
+      });
+      const ownerPath = path.join(
+        cwd,
+        ".git",
+        "openclaw-local-checks",
+        "tsgo-owner-test.lock",
+        "owner.json",
+      );
+      const owner = JSON.parse(fs.readFileSync(ownerPath, "utf8"));
+      expect(owner).toMatchObject({
+        tool: "tsgo",
+        childPid: 12345,
+        timeoutMs: 300_000,
+        args: ["--declaration", "false"],
+        mode: "full",
+      });
+      expect(typeof owner.updatedAt).toBe("string");
+    } finally {
+      release();
+    }
   });
 
   it("serializes local oxlint runs onto one thread on constrained hosts", () => {

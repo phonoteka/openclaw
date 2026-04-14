@@ -89,6 +89,11 @@ import { applyPiAutoCompactionGuard } from "../../pi-settings.js";
 import { toClientToolDefinitions } from "../../pi-tool-definition-adapter.js";
 import { createOpenClawCodingTools, resolveToolLoopDetectionConfig } from "../../pi-tools.js";
 import { wrapStreamFnTextTransforms } from "../../plugin-text-transforms.js";
+import {
+  applyArtifactSummariesToMessages,
+  isPromptUseArtifactSummaryEnabled,
+  readPromptArtifactSummaryShadowContext,
+} from "../../prompt-artifact-summary-shadow.js";
 import { describeProviderRequestRoutingSummary } from "../../provider-attribution.js";
 import { registerProviderStreamForModel } from "../../provider-stream.js";
 import { resolveSandboxContext } from "../../sandbox.js";
@@ -232,6 +237,7 @@ import {
   PREEMPTIVE_OVERFLOW_ERROR_TEXT,
   shouldPreemptivelyCompactBeforePrompt,
 } from "./preemptive-compaction.js";
+import { evaluatePromptBudgetPreflight } from "./prompt-preflight-budget.js";
 import type { EmbeddedRunAttemptParams, EmbeddedRunAttemptResult } from "./types.js";
 
 export {
@@ -1646,6 +1652,47 @@ export async function runEmbeddedAttempt(
             preserveExactPrompt: heartbeatPrompt,
           },
         );
+        let artifactSummaryShadow: Awaited<
+          ReturnType<typeof readPromptArtifactSummaryShadowContext>
+        >;
+        try {
+          artifactSummaryShadow = await readPromptArtifactSummaryShadowContext({
+            sessionManager,
+            messages: activeSession.messages,
+          });
+        } catch (artifactSummaryErr) {
+          artifactSummaryShadow = undefined;
+          log.warn(
+            `prompt artifact summary shadow failed: ${formatErrorMessage(artifactSummaryErr)}`,
+          );
+        }
+        if (
+          artifactSummaryShadow &&
+          isPromptUseArtifactSummaryEnabled() &&
+          artifactSummaryShadow.summaries.length > 0
+        ) {
+          const inner = activeSession.agent.streamFn;
+          const summaries = artifactSummaryShadow.summaries;
+          activeSession.agent.streamFn = (model, context, options) => {
+            const ctx = context as unknown as { messages?: unknown };
+            const messages = ctx?.messages;
+            if (!Array.isArray(messages)) {
+              return inner(model, context, options);
+            }
+            const summarized = applyArtifactSummariesToMessages({
+              messages: messages as AgentMessage[],
+              summaries,
+            });
+            if (summarized === messages) {
+              return inner(model, context, options);
+            }
+            const nextContext = {
+              ...(context as unknown as Record<string, unknown>),
+              messages: summarized,
+            } as unknown;
+            return inner(model, nextContext as typeof context, options);
+          };
+        }
         const hookCtx = {
           runId: params.runId,
           agentId: hookAgentId,
@@ -1657,6 +1704,7 @@ export async function runEmbeddedAttempt(
           messageProvider: params.messageProvider ?? undefined,
           trigger: params.trigger,
           channelId: params.messageChannel ?? params.messageProvider ?? undefined,
+          ...(artifactSummaryShadow ? { artifactSummaryShadow } : {}),
         };
         const hookResult = await resolvePromptBuildHookResult({
           prompt: params.prompt,
@@ -1892,6 +1940,49 @@ export async function runEmbeddedAttempt(
             contextTokenBudget,
             reserveTokens,
           });
+          const promptBudgetPreflightDecision = evaluatePromptBudgetPreflight({
+            runId: params.runId,
+            sessionId: params.sessionId,
+            sessionKey: params.sessionKey,
+            provider: params.provider,
+            modelId: params.modelId,
+            modelApi: params.model.api,
+            messageCount: activeSession.messages.length,
+            promptChars: effectivePrompt.length,
+            systemPromptChars: systemPromptText?.length ?? 0,
+            contextWindowTokens: contextTokenBudget,
+            reserveTokens,
+            estimatedPromptTokens: preemptiveCompaction.estimatedPromptTokens,
+            promptBudgetBeforeReserve: preemptiveCompaction.promptBudgetBeforeReserve,
+            overflowTokens: preemptiveCompaction.overflowTokens,
+            toolResultReducibleChars: preemptiveCompaction.toolResultReducibleChars,
+            effectiveReserveTokens: preemptiveCompaction.effectiveReserveTokens,
+            route: preemptiveCompaction.route,
+            shouldCompact: preemptiveCompaction.shouldCompact,
+          });
+          if (promptBudgetPreflightDecision.action === "reject") {
+            preflightRecovery = {
+              route:
+                promptBudgetPreflightDecision.reason.route === "fits"
+                  ? "compact_only"
+                  : promptBudgetPreflightDecision.reason.route,
+            };
+            promptError = new Error(promptBudgetPreflightDecision.reason.message);
+            promptErrorSource = "precheck";
+            log.warn(
+              `[prompt-preflight-enforce] rejected before provider call ` +
+                `sessionKey=${params.sessionKey ?? params.sessionId} ` +
+                `provider=${params.provider}/${params.modelId} ` +
+                `reason=${promptBudgetPreflightDecision.reason.code} ` +
+                `route=${promptBudgetPreflightDecision.reason.route} ` +
+                `estimatedPromptTokens=${promptBudgetPreflightDecision.reason.estimatedPromptTokens} ` +
+                `promptBudgetBeforeReserve=${promptBudgetPreflightDecision.reason.promptBudgetBeforeReserve} ` +
+                `overflowTokens=${promptBudgetPreflightDecision.reason.overflowTokens} ` +
+                `toolResultReducibleChars=${promptBudgetPreflightDecision.reason.toolResultReducibleChars} ` +
+                `sessionFile=${params.sessionFile}`,
+            );
+            skipPromptSubmission = true;
+          }
           if (preemptiveCompaction.route === "truncate_tool_results_only") {
             const truncationResult = truncateOversizedToolResultsInSessionManager({
               sessionManager,

@@ -194,6 +194,10 @@ export function logSessionStateChange(
   params: SessionRef & {
     state: SessionStateValue;
     reason?: string;
+    terminal?: boolean;
+    parentSessionKey?: string;
+    logicalRunId?: string;
+    attemptId?: string;
   },
 ) {
   const state = getDiagnosticSessionState(params);
@@ -217,9 +221,13 @@ export function logSessionStateChange(
     type: "session.state",
     sessionId: state.sessionId,
     sessionKey: state.sessionKey,
+    parentSessionKey: params.parentSessionKey,
+    logicalRunId: params.logicalRunId,
+    attemptId: params.attemptId,
     prevState,
     state: params.state,
     reason: params.reason,
+    terminal: params.terminal,
     queueDepth: state.queueDepth,
   });
   markActivity();

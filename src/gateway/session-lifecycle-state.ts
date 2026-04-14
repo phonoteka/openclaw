@@ -1,3 +1,4 @@
+import { maybeFinalizeSpawnedSessionTerminal } from "../agents/spawned-session-terminal-finalizer.js";
 import { updateSessionStoreEntry, type SessionEntry } from "../config/sessions.js";
 import type { AgentEventPayload } from "../infra/agent-events.js";
 import { loadSessionEntry } from "./session-utils.js";
@@ -5,7 +6,7 @@ import type { GatewaySessionRow, SessionRunStatus } from "./session-utils.types.
 
 type LifecyclePhase = "start" | "end" | "error";
 
-type LifecycleEventLike = Pick<AgentEventPayload, "ts"> & {
+type LifecycleEventLike = Pick<AgentEventPayload, "runId" | "ts"> & {
   data?: {
     phase?: unknown;
     startedAt?: unknown;
@@ -165,5 +166,11 @@ export async function persistGatewaySessionLifecycleEvent(params: {
         entry,
         event: params.event,
       }),
+  });
+  await maybeFinalizeSpawnedSessionTerminal({
+    sessionKey: sessionEntry.canonicalKey,
+    runId: params.event.runId,
+    entry: sessionEntry.entry,
+    event: params.event,
   });
 }

@@ -17,6 +17,76 @@ function resolvePostCompactionIndexSyncMode(config?: OpenClawConfig): "off" | "a
   return "async";
 }
 
+const MEMORY_INDEX_ASYNC_ENV = "OPENCLAW_MEMORY_INDEX_ASYNC";
+
+type MemoryIndexAsyncJob = {
+  id: string;
+  reason: string;
+  sessionFiles: string[];
+  queuedAt: number;
+  startedAt?: number;
+  finishedAt?: number;
+  status: "queued" | "running" | "completed" | "failed";
+  error?: string;
+};
+
+const memoryIndexAsyncQueueState: {
+  nextId: number;
+  jobs: MemoryIndexAsyncJob[];
+} = {
+  nextId: 1,
+  jobs: [],
+};
+
+function isMemoryIndexAsyncEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = env[MEMORY_INDEX_ASYNC_ENV]?.trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes";
+}
+
+function enqueueMemoryIndexAsyncJob(params: {
+  reason: string;
+  sessionFiles: string[];
+  run: () => Promise<void>;
+}): MemoryIndexAsyncJob {
+  const job: MemoryIndexAsyncJob = {
+    id: `memory-index-${memoryIndexAsyncQueueState.nextId++}`,
+    reason: params.reason,
+    sessionFiles: params.sessionFiles,
+    queuedAt: Date.now(),
+    status: "queued",
+  };
+  memoryIndexAsyncQueueState.jobs.push(job);
+  setTimeout(() => {
+    job.status = "running";
+    job.startedAt = Date.now();
+    void params
+      .run()
+      .then(() => {
+        job.status = "completed";
+        job.finishedAt = Date.now();
+      })
+      .catch((err) => {
+        job.status = "failed";
+        job.finishedAt = Date.now();
+        job.error = formatErrorMessage(err);
+        log.warn(`memory index async job failed (${job.reason}): ${job.error}`);
+      });
+  }, 0).unref?.();
+  return job;
+}
+
+export function getMemoryIndexAsyncQueueSnapshotForTest(): MemoryIndexAsyncJob[] {
+  return memoryIndexAsyncQueueState.jobs.map((job) => ({
+    ...job,
+    sessionFiles: [...job.sessionFiles],
+  }));
+}
+
+export function resetMemoryIndexAsyncQueueForTest(): void {
+  memoryIndexAsyncQueueState.nextId = 1;
+  memoryIndexAsyncQueueState.jobs = [];
+}
+
 async function runPostCompactionSessionMemorySync(params: {
   config?: OpenClawConfig;
   sessionKey?: string;
@@ -64,6 +134,25 @@ function syncPostCompactionSessionMemory(params: {
   mode: "off" | "async" | "await";
 }): Promise<void> {
   if (params.mode === "off" || !params.config) {
+    return Promise.resolve();
+  }
+
+  if (isMemoryIndexAsyncEnabled()) {
+    const sessionFile = params.sessionFile.trim();
+    if (!sessionFile) {
+      return Promise.resolve();
+    }
+    enqueueMemoryIndexAsyncJob({
+      reason: "post-compaction",
+      sessionFiles: [sessionFile],
+      run: async () => {
+        await runPostCompactionSessionMemorySync({
+          config: params.config,
+          sessionKey: params.sessionKey,
+          sessionFile,
+        });
+      },
+    });
     return Promise.resolve();
   }
 

@@ -26,6 +26,7 @@ let enqueueCommand: CommandQueueModule["enqueueCommand"];
 let enqueueCommandInLane: CommandQueueModule["enqueueCommandInLane"];
 let GatewayDrainingError: CommandQueueModule["GatewayDrainingError"];
 let getActiveTaskCount: CommandQueueModule["getActiveTaskCount"];
+let getCommandLaneSnapshots: CommandQueueModule["getCommandLaneSnapshots"];
 let getQueueSize: CommandQueueModule["getQueueSize"];
 let markGatewayDraining: CommandQueueModule["markGatewayDraining"];
 let resetAllLanes: CommandQueueModule["resetAllLanes"];
@@ -64,6 +65,7 @@ describe("command queue", () => {
       enqueueCommandInLane,
       GatewayDrainingError,
       getActiveTaskCount,
+      getCommandLaneSnapshots,
       getQueueSize,
       markGatewayDraining,
       resetAllLanes,
@@ -120,6 +122,93 @@ describe("command queue", () => {
     expect(calls).toEqual([1, 2, 3]);
     expect(maxActive).toBe(1);
     expect(getQueueSize()).toBe(0);
+  });
+
+  it("reports bounded schema-compatible snapshots without changing lane scheduling", async () => {
+    const lane = `session:snapshot-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    const firstStarted = createDeferred();
+    const firstBlocked = createDeferred();
+    const first = enqueueCommandInLane(lane, async () => {
+      firstStarted.resolve();
+      await firstBlocked.promise;
+      return "first";
+    });
+    await firstStarted.promise;
+    const second = enqueueCommandInLane(lane, async () => "second");
+
+    const snapshots = getCommandLaneSnapshots();
+    const control = snapshots.find((snapshot) => snapshot.lane === "control");
+    const cognition = snapshots.find((snapshot) => snapshot.lane === "cognition");
+
+    expect(snapshots).toHaveLength(6);
+    expect(control).toEqual(
+      expect.objectContaining({
+        schemaVersion: "1.0.0",
+        lane: "control",
+        activeCount: 0,
+        queueDepth: 0,
+        timeoutCount: 0,
+      }),
+    );
+    expect(cognition).toEqual(
+      expect.objectContaining({
+        schemaVersion: "1.0.0",
+        lane: "cognition",
+        activeCount: 1,
+        queueDepth: 1,
+        oldestQueuedAgeMs: expect.any(Number),
+        lastProgressAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+      }),
+    );
+
+    firstBlocked.resolve();
+    await expect(first).resolves.toBe("first");
+    await expect(second).resolves.toBe("second");
+  });
+
+  it("dispatches control work while protected background work remains pending behind flag", async () => {
+    const previousFlag = process.env.OPENCLAW_PROTECTED_CONTROL_LANE;
+    process.env.OPENCLAW_PROTECTED_CONTROL_LANE = "1";
+    setCommandLaneConcurrency(CommandLane.Main, 1);
+    setCommandLaneConcurrency("maintenance", 1);
+    const backgroundStarted = createDeferred();
+    const backgroundBlocked = createDeferred();
+
+    try {
+      const background = enqueueCommandInLane(
+        CommandLane.Main,
+        async () => {
+          backgroundStarted.resolve();
+          await backgroundBlocked.promise;
+          return "background";
+        },
+        { priorityClass: "background" },
+      );
+      await backgroundStarted.promise;
+
+      const control = enqueueCommandInLane(CommandLane.Main, async () => "control");
+      await expect(
+        Promise.race([control, new Promise((resolve) => setTimeout(resolve, 25, "late"))]),
+      ).resolves.toBe("control");
+
+      const snapshots = getCommandLaneSnapshots();
+      expect(snapshots).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ lane: "control", queueDepth: 0, activeCount: 0 }),
+          expect.objectContaining({ lane: "maintenance", activeCount: 1 }),
+        ]),
+      );
+
+      backgroundBlocked.resolve();
+      await expect(background).resolves.toBe("background");
+    } finally {
+      backgroundBlocked.resolve();
+      if (previousFlag === undefined) {
+        delete process.env.OPENCLAW_PROTECTED_CONTROL_LANE;
+      } else {
+        process.env.OPENCLAW_PROTECTED_CONTROL_LANE = previousFlag;
+      }
+    }
   });
 
   it("logs enqueue depth after push", async () => {

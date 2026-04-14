@@ -2,6 +2,8 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { readParentInboxTerminalPayloadByIdempotencyKey } from "./subagent-parent-inbox-shadow.js";
+import { readSubagentTerminalTombstoneByRunId } from "./subagent-terminal-tombstones.js";
 
 const noop = () => {};
 
@@ -261,6 +263,69 @@ describe("subagent registry seam flow", () => {
         .listSubagentRunsForRequester("agent:main:main")
         .find((entry) => entry.runId === "run-delete-give-up"),
     ).toBeUndefined();
+  });
+
+  it("leaves a terminal tombstone when delete-mode cleanup removes the run", async () => {
+    const previousStateDir = process.env.OPENCLAW_STATE_DIR;
+    const previousTombstones = process.env.OPENCLAW_SUBAGENT_TERMINAL_TOMBSTONES;
+    const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-subagent-tombstone-"));
+    process.env.OPENCLAW_STATE_DIR = stateDir;
+    process.env.OPENCLAW_SUBAGENT_TERMINAL_TOMBSTONES = "1";
+    mocks.runSubagentAnnounceFlow.mockResolvedValue(true);
+
+    try {
+      mod.registerSubagentRun({
+        runId: "run-delete-tombstone",
+        childSessionKey: "agent:main:subagent:child",
+        requesterSessionKey: "agent:main:main",
+        requesterDisplayKey: "main",
+        task: "durable terminal tombstone",
+        cleanup: "delete",
+      });
+
+      await vi.waitFor(() => {
+        expect(
+          mod
+            .listSubagentRunsForRequester("agent:main:main")
+            .find((entry) => entry.runId === "run-delete-tombstone"),
+        ).toBeUndefined();
+      });
+
+      const tombstone = await readSubagentTerminalTombstoneByRunId("run-delete-tombstone");
+      expect(tombstone).toMatchObject({
+        childRunId: "run-delete-tombstone",
+        logicalRunId: "run-delete-tombstone",
+        parentSessionKey: "agent:main:main",
+        childSessionKey: "agent:main:subagent:child",
+        terminalStatus: "completed",
+        deliveryStatus: "delivered",
+        recoveryStatus: "not-needed",
+        cleanup: "delete",
+        bounded: true,
+      });
+      await expect(
+        readParentInboxTerminalPayloadByIdempotencyKey(
+          "subagent-terminal:agent:main:main:run-delete-tombstone",
+        ),
+      ).resolves.toMatchObject({
+        subagentRunId: "run-delete-tombstone",
+        terminalStatus: "completed",
+        lifecycleDiagnostics: expect.objectContaining({
+          source: "subagent-terminal-tombstone",
+        }),
+      });
+    } finally {
+      if (previousStateDir == null) {
+        delete process.env.OPENCLAW_STATE_DIR;
+      } else {
+        process.env.OPENCLAW_STATE_DIR = previousStateDir;
+      }
+      if (previousTombstones == null) {
+        delete process.env.OPENCLAW_SUBAGENT_TERMINAL_TOMBSTONES;
+      } else {
+        process.env.OPENCLAW_SUBAGENT_TERMINAL_TOMBSTONES = previousTombstones;
+      }
+    }
   });
 
   it("finalizes retry-budgeted completion delete runs during resume", async () => {

@@ -63,6 +63,7 @@ import {
   resolveMemorySourceExistingHash,
 } from "./manager-source-state.js";
 import { runMemoryTargetedSessionSync } from "./manager-targeted-sync.js";
+import { createSqliteVecUnavailableReporter } from "./sqlite-vec-diagnostics.js";
 
 type MemorySyncProgressState = {
   completed: number;
@@ -89,6 +90,9 @@ const IGNORED_MEMORY_WATCH_DIR_NAMES = new Set([
 ]);
 
 const log = createSubsystemLogger("memory");
+const sqliteVecUnavailableReporter = createSqliteVecUnavailableReporter({
+  warn: (message, meta) => log.warn(message, meta),
+});
 
 function shouldIgnoreMemoryWatchPath(
   watchPath: string,
@@ -209,7 +213,13 @@ export abstract class MemoryManagerSyncOps {
       this.vector.available = false;
       this.vector.loadError = message;
       this.vectorReady = null;
-      log.warn(`sqlite-vec unavailable: ${message}`);
+      sqliteVecUnavailableReporter.report({
+        error: message,
+        packageName: "sqlite-vec",
+        extensionPath: this.vector.extensionPath,
+        loadMethod: message.toLowerCase().includes("timed out") ? "timeout" : "package",
+        fallback: "fts",
+      });
       return false;
     }
     if (ready && typeof dimensions === "number" && dimensions > 0) {
@@ -226,8 +236,9 @@ export abstract class MemoryManagerSyncOps {
       this.vector.available = false;
       return false;
     }
+    let resolvedPath: string | undefined;
     try {
-      const resolvedPath = this.vector.extensionPath?.trim()
+      resolvedPath = this.vector.extensionPath?.trim()
         ? resolveUserPath(this.vector.extensionPath)
         : undefined;
       const loaded = await loadSqliteVecExtension({ db: this.db, extensionPath: resolvedPath });
@@ -241,7 +252,13 @@ export abstract class MemoryManagerSyncOps {
       const message = formatErrorMessage(err);
       this.vector.available = false;
       this.vector.loadError = message;
-      log.warn(`sqlite-vec unavailable: ${message}`);
+      sqliteVecUnavailableReporter.report({
+        error: message,
+        packageName: "sqlite-vec",
+        extensionPath: resolvedPath,
+        loadMethod: resolvedPath ? "extension-path" : "import",
+        fallback: "fts",
+      });
       return false;
     }
   }

@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { importFreshModule } from "../../../test/helpers/import-fresh.js";
 import {
+  onDiagnosticEvent,
+  resetDiagnosticEventsForTest,
+  type DiagnosticEvent,
+} from "../../infra/diagnostic-events.js";
+import {
   __testing,
   abortEmbeddedPiRun,
   clearActiveEmbeddedRun,
@@ -10,6 +15,7 @@ import {
   setActiveEmbeddedRun,
   updateActiveEmbeddedRunSnapshot,
   waitForActiveEmbeddedRuns,
+  waitForEmbeddedPiRunEnd,
 } from "./runs.js";
 
 type RunHandle = Parameters<typeof setActiveEmbeddedRun>[1];
@@ -29,6 +35,7 @@ function createRunHandle(
 describe("pi-embedded runner run registry", () => {
   afterEach(() => {
     __testing.resetActiveEmbeddedRuns();
+    resetDiagnosticEventsForTest();
     vi.restoreAllMocks();
   });
 
@@ -141,6 +148,106 @@ describe("pi-embedded runner run registry", () => {
 
     clearActiveEmbeddedRun("session-snapshot", handle);
     expect(getActiveEmbeddedRunSnapshot("session-snapshot")).toBeUndefined();
+  });
+
+  it("does not emit logical run_completed when clearing an attempt that is compacting for retry", () => {
+    const events: DiagnosticEvent[] = [];
+    const stop = onDiagnosticEvent((event) => {
+      if (event.type === "session.state") {
+        events.push(event);
+      }
+    });
+    const handle = createRunHandle({ isCompacting: true });
+
+    try {
+      setActiveEmbeddedRun("session-compaction-retry", handle, "agent:main:subagent:retry");
+      clearActiveEmbeddedRun("session-compaction-retry", handle, "agent:main:subagent:retry");
+    } finally {
+      stop();
+    }
+
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "session.state",
+        state: "processing",
+        reason: "run_started",
+      }),
+    );
+    expect(events).not.toContainEqual(
+      expect.objectContaining({
+        type: "session.state",
+        state: "idle",
+        reason: "run_completed",
+      }),
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "session.state",
+        state: "processing",
+        reason: "attempt_completed_compaction_retry",
+        terminal: false,
+      }),
+    );
+  });
+
+  it("keeps strict logical-run waiters pending across compaction retry attempt cleanup", async () => {
+    vi.useFakeTimers();
+    const priorStrict = process.env.OPENCLAW_LOGICAL_RUN_TERMINAL_STRICT;
+    process.env.OPENCLAW_LOGICAL_RUN_TERMINAL_STRICT = "1";
+    try {
+      const retryingHandle = createRunHandle({ isCompacting: true });
+      setActiveEmbeddedRun("session-strict-retry", retryingHandle, "agent:main:strict-retry");
+
+      let waitResult: boolean | undefined;
+      const waitPromise = waitForEmbeddedPiRunEnd("session-strict-retry", 1_000).then((result) => {
+        waitResult = result;
+        return result;
+      });
+
+      clearActiveEmbeddedRun("session-strict-retry", retryingHandle, "agent:main:strict-retry");
+      await Promise.resolve();
+      expect(waitResult).toBeUndefined();
+
+      const terminalHandle = createRunHandle({ isCompacting: false });
+      setActiveEmbeddedRun("session-strict-retry", terminalHandle, "agent:main:strict-retry");
+      clearActiveEmbeddedRun("session-strict-retry", terminalHandle, "agent:main:strict-retry");
+
+      await expect(waitPromise).resolves.toBe(true);
+    } finally {
+      if (priorStrict === undefined) {
+        delete process.env.OPENCLAW_LOGICAL_RUN_TERMINAL_STRICT;
+      } else {
+        process.env.OPENCLAW_LOGICAL_RUN_TERMINAL_STRICT = priorStrict;
+      }
+      await vi.runOnlyPendingTimersAsync();
+      vi.useRealTimers();
+    }
+  });
+
+  it("emits terminal run_completed when clearing a non-retrying run", () => {
+    const events: DiagnosticEvent[] = [];
+    const stop = onDiagnosticEvent((event) => {
+      if (event.type === "session.state") {
+        events.push(event);
+      }
+    });
+    const handle = createRunHandle({ isCompacting: false });
+
+    try {
+      setActiveEmbeddedRun("session-terminal", handle, "agent:main:terminal");
+      clearActiveEmbeddedRun("session-terminal", handle, "agent:main:terminal");
+    } finally {
+      stop();
+    }
+
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "session.state",
+        state: "idle",
+        reason: "run_completed",
+        terminal: true,
+      }),
+    );
   });
 
   it("stores and consumes pending live model switch requests", () => {

@@ -77,12 +77,19 @@ export function loadSubagentRegistryFromDisk(): Map<string, SubagentRunRecord> {
         : undefined;
     const cleanupCompletedAt =
       typeof typed.cleanupCompletedAt === "number" ? typed.cleanupCompletedAt : legacyCompletedAt;
-    const cleanupHandled =
+    const rawCleanupHandled =
       typeof typed.cleanupHandled === "boolean"
         ? typed.cleanupHandled
         : isLegacy
           ? Boolean(typed.announceHandled ?? cleanupCompletedAt)
           : undefined;
+    const cleanupHandled =
+      typed.expectsCompletionMessage === true &&
+      rawCleanupHandled === true &&
+      typeof cleanupCompletedAt !== "number" &&
+      typeof typed.endedAt === "number"
+        ? false
+        : rawCleanupHandled;
     const requesterOrigin = normalizeDeliveryContext(
       typed.requesterOrigin ?? {
         channel: readStringValue(typed.requesterChannel),
@@ -113,7 +120,7 @@ export function loadSubagentRegistryFromDisk(): Map<string, SubagentRunRecord> {
       cleanupHandled,
       spawnMode: typed.spawnMode === "session" ? "session" : "run",
     });
-    if (isLegacy) {
+    if (isLegacy || cleanupHandled !== rawCleanupHandled) {
       migrated = true;
     }
   }

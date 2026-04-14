@@ -3,6 +3,7 @@ import {
   type SubagentLivenessWatchdogService,
 } from "../agents/subagent-liveness-watchdog-runner.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { installBotsTraceShadowDiagnosticListener } from "../infra/bots-trace-shadow.js";
 import { startHeartbeatRunner, type HeartbeatRunner } from "../infra/heartbeat-runner.js";
 import type { ChannelHealthMonitor } from "./channel-health-monitor.js";
 import { startChannelHealthMonitor } from "./channel-health-monitor.js";
@@ -89,6 +90,7 @@ export function startGatewayRuntimeServices(params: {
   channelHealthMonitor: ChannelHealthMonitor | null;
   stopModelPricingRefresh: () => void;
 } {
+  installBotsTraceShadowDiagnosticListener();
   // Keep scheduled work inert until post-attach sidecars finish.
   const channelHealthMonitor = startGatewayChannelHealthMonitor({
     cfg: params.cfgAtStart,

@@ -105,7 +105,7 @@ vi.mock("./subagent-announce-delivery.js", () => ({
   }) => {
     const buildRequest = () => ({
       method: "agent",
-      expectFinal: true,
+      expectFinal: params.expectsCompletionMessage !== true,
       timeoutMs,
       params: {
         sessionKey: params.targetRequesterSessionKey,
@@ -307,7 +307,7 @@ describe("subagent announce timeout config", () => {
     });
 
     const completionDirectAgentCall = findGatewayCall(
-      (call) => call.method === "agent" && call.expectFinal === true,
+      (call) => call.method === "agent" && call.expectFinal === false,
     );
     expect(completionDirectAgentCall?.timeoutMs).toBe(120_000);
   });
@@ -333,7 +333,7 @@ describe("subagent announce timeout config", () => {
     });
 
     const completionDirectAgentCall = findGatewayCall(
-      (call) => call.method === "agent" && call.expectFinal === true,
+      (call) => call.method === "agent" && call.expectFinal === false,
     );
     expect(completionDirectAgentCall?.timeoutMs).toBe(120_000);
   });
@@ -358,7 +358,7 @@ describe("subagent announce timeout config", () => {
       await expect(announcePromise).resolves.toBe(false);
 
       const directAgentCalls = gatewayCalls.filter(
-        (call) => call.method === "agent" && call.expectFinal === true,
+        (call) => call.method === "agent" && call.expectFinal === false,
       );
       expect(directAgentCalls).toHaveLength(4);
     } finally {
@@ -390,7 +390,7 @@ describe("subagent announce timeout config", () => {
 
     expect(didAnnounce).toBe(true);
     const directAgentCall = findGatewayCall(
-      (call) => call.method === "agent" && call.expectFinal === true,
+      (call) => call.method === "agent" && call.expectFinal === false,
     );
     const internalEvents =
       (directAgentCall?.params?.internalEvents as Array<{ announceType?: string }>) ?? [];

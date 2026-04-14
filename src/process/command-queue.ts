@@ -49,6 +49,19 @@ type LaneState = {
   maxConcurrent: number;
   draining: boolean;
   generation: number;
+  lastProgressAt: number;
+};
+
+export type CommandLaneSnapshot = {
+  schemaVersion: "1.0.0";
+  capturedAt: string;
+  lane: "control" | "cognition" | "tools" | "compaction" | "memory" | "maintenance";
+  priority: number;
+  queueDepth: number;
+  activeCount: number;
+  oldestQueuedAgeMs: number;
+  lastProgressAt: string;
+  timeoutCount: number;
 };
 
 type ActiveTaskWaiter = {
@@ -66,6 +79,9 @@ function isExpectedNonErrorLaneFailure(err: unknown): boolean {
  * the same lanes, counters, and draining flag in production builds.
  */
 const COMMAND_QUEUE_STATE_KEY = Symbol.for("openclaw.commandQueueState");
+const PROTECTED_CONTROL_LANE_ENV = "OPENCLAW_PROTECTED_CONTROL_LANE";
+const COMMAND_LANE_MAIN = "main";
+const COMMAND_LANE_CRON = "cron";
 
 function getQueueState() {
   const state = resolveGlobalSingleton(COMMAND_QUEUE_STATE_KEY, () => ({
@@ -90,8 +106,31 @@ function normalizeLane(lane: string): string {
   return lane.trim() || CommandLane.Main;
 }
 
+function isProtectedControlLaneEnabled(): boolean {
+  const raw = process.env[PROTECTED_CONTROL_LANE_ENV]?.trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes";
+}
+
+function resolveProtectedLane(params: {
+  lane: string;
+  priorityClass?: "control" | "background";
+}): string {
+  if (
+    isProtectedControlLaneEnabled() &&
+    params.priorityClass === "background" &&
+    params.lane === COMMAND_LANE_MAIN
+  ) {
+    return CommandLane.Maintenance;
+  }
+  return params.lane;
+}
+
 function getLaneDepth(state: LaneState): number {
   return state.queue.length + state.activeTaskIds.size;
+}
+
+function markLaneProgress(state: LaneState, at: number = Date.now()): void {
+  state.lastProgressAt = at;
 }
 
 function getLaneState(lane: string): LaneState {
@@ -107,6 +146,7 @@ function getLaneState(lane: string): LaneState {
     maxConcurrent: 1,
     draining: false,
     generation: 0,
+    lastProgressAt: Date.now(),
   };
   queueState.lanes.set(lane, created);
   return created;
@@ -117,6 +157,7 @@ function completeTask(state: LaneState, taskId: number, taskGeneration: number):
     return false;
   }
   state.activeTaskIds.delete(taskId);
+  markLaneProgress(state);
   return true;
 }
 
@@ -180,6 +221,7 @@ function drainLane(lane: string) {
           );
         }
         logLaneDequeue(lane, waitedMs, state.queue.length);
+        markLaneProgress(state);
         const taskId = getQueueState().nextTaskId++;
         const taskGeneration = state.generation;
         state.activeTaskIds.add(taskId);
@@ -236,6 +278,7 @@ export function setCommandLaneConcurrency(lane: string, maxConcurrent: number) {
   const cleaned = normalizeLane(lane);
   const state = getLaneState(cleaned);
   state.maxConcurrent = Math.max(1, Math.floor(maxConcurrent));
+  markLaneProgress(state);
   drainLane(cleaned);
 }
 
@@ -245,13 +288,17 @@ export function enqueueCommandInLane<T>(
   opts?: {
     warnAfterMs?: number;
     onWait?: (waitMs: number, queuedAhead: number) => void;
+    priorityClass?: "control" | "background";
   },
 ): Promise<T> {
   const queueState = getQueueState();
   if (queueState.gatewayDraining) {
     return Promise.reject(new GatewayDrainingError());
   }
-  const cleaned = normalizeLane(lane);
+  const cleaned = resolveProtectedLane({
+    lane: normalizeLane(lane),
+    priorityClass: opts?.priorityClass,
+  });
   const warnAfterMs = opts?.warnAfterMs ?? 2_000;
   const state = getLaneState(cleaned);
   return new Promise<T>((resolve, reject) => {
@@ -263,6 +310,7 @@ export function enqueueCommandInLane<T>(
       warnAfterMs,
       onWait: opts?.onWait,
     });
+    markLaneProgress(state);
     logLaneEnqueue(cleaned, getLaneDepth(state));
     drainLane(cleaned);
   });
@@ -273,6 +321,7 @@ export function enqueueCommand<T>(
   opts?: {
     warnAfterMs?: number;
     onWait?: (waitMs: number, queuedAhead: number) => void;
+    priorityClass?: "control" | "background";
   },
 ): Promise<T> {
   return enqueueCommandInLane(CommandLane.Main, task, opts);
@@ -303,6 +352,9 @@ export function clearCommandLane(lane: string = CommandLane.Main) {
   }
   const removed = state.queue.length;
   const pending = state.queue.splice(0);
+  if (removed > 0) {
+    markLaneProgress(state);
+  }
   for (const entry of pending) {
     entry.reject(new CommandLaneClearedError(cleaned));
   }
@@ -346,6 +398,7 @@ export function resetAllLanes(): void {
     state.generation += 1;
     state.activeTaskIds.clear();
     state.draining = false;
+    markLaneProgress(state);
     if (state.queue.length > 0) {
       lanesToDrain.push(state.lane);
     }
@@ -404,5 +457,106 @@ export function waitForActiveTasks(timeoutMs: number): Promise<{ drained: boolea
     }, timeoutMs);
     queueState.activeTaskWaiters.add(waiter);
     notifyActiveTaskWaiters();
+  });
+}
+
+type SnapshotLaneDefinition = {
+  lane: CommandLaneSnapshot["lane"];
+  priority: number;
+};
+
+const SNAPSHOT_LANES: SnapshotLaneDefinition[] = [
+  { lane: "control", priority: 0 },
+  { lane: "cognition", priority: 10 },
+  { lane: "tools", priority: 20 },
+  { lane: "compaction", priority: 30 },
+  { lane: "memory", priority: 40 },
+  { lane: "maintenance", priority: 50 },
+];
+
+function classifySnapshotLane(lane: string): CommandLaneSnapshot["lane"] {
+  const cleaned = normalizeLane(lane).toLowerCase();
+  if (cleaned === COMMAND_LANE_MAIN || cleaned === "control") {
+    return "control";
+  }
+  if (cleaned === COMMAND_LANE_CRON || cleaned === "maintenance") {
+    return "maintenance";
+  }
+  if (cleaned.includes("compact")) {
+    return "compaction";
+  }
+  if (cleaned.includes("memory") || cleaned.includes("vector") || cleaned.includes("index")) {
+    return "memory";
+  }
+  if (cleaned.includes("tool") || cleaned.includes("mcp")) {
+    return "tools";
+  }
+  return "cognition";
+}
+
+function toIsoString(epochMs: number): string {
+  return new Date(epochMs).toISOString();
+}
+
+export function getCommandLaneSnapshots(now: number = Date.now()): CommandLaneSnapshot[] {
+  const queueState = getQueueState();
+  const capturedAt = toIsoString(now);
+  const aggregates = new Map<
+    CommandLaneSnapshot["lane"],
+    {
+      queueDepth: number;
+      activeCount: number;
+      oldestQueuedAt: number | null;
+      lastProgressAt: number | null;
+    }
+  >();
+
+  for (const definition of SNAPSHOT_LANES) {
+    aggregates.set(definition.lane, {
+      queueDepth: 0,
+      activeCount: 0,
+      oldestQueuedAt: null,
+      lastProgressAt: null,
+    });
+  }
+
+  for (const state of queueState.lanes.values()) {
+    const lane = classifySnapshotLane(state.lane);
+    const aggregate = aggregates.get(lane);
+    if (!aggregate) {
+      continue;
+    }
+    aggregate.queueDepth += state.queue.length;
+    aggregate.activeCount += state.activeTaskIds.size;
+    if (state.queue.length > 0) {
+      const oldestQueuedAt = Math.min(...state.queue.map((entry) => entry.enqueuedAt));
+      aggregate.oldestQueuedAt =
+        aggregate.oldestQueuedAt == null
+          ? oldestQueuedAt
+          : Math.min(aggregate.oldestQueuedAt, oldestQueuedAt);
+    }
+    aggregate.lastProgressAt =
+      aggregate.lastProgressAt == null
+        ? state.lastProgressAt
+        : Math.max(aggregate.lastProgressAt, state.lastProgressAt);
+  }
+
+  return SNAPSHOT_LANES.map((definition) => {
+    const aggregate = aggregates.get(definition.lane);
+    const oldestQueuedAgeMs =
+      aggregate?.oldestQueuedAt == null
+        ? 0
+        : Math.max(0, Math.round(now - aggregate.oldestQueuedAt));
+    return {
+      schemaVersion: "1.0.0",
+      capturedAt,
+      lane: definition.lane,
+      priority: definition.priority,
+      queueDepth: aggregate?.queueDepth ?? 0,
+      activeCount: aggregate?.activeCount ?? 0,
+      oldestQueuedAgeMs,
+      lastProgressAt: toIsoString(aggregate?.lastProgressAt ?? now),
+      timeoutCount: 0,
+    };
   });
 }

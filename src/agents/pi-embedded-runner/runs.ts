@@ -350,6 +350,10 @@ function notifyEmbeddedRunEnded(sessionId: string) {
   }
 }
 
+function isLogicalRunTerminalStrictEnabled(): boolean {
+  return process.env.OPENCLAW_LOGICAL_RUN_TERMINAL_STRICT === "1";
+}
+
 export function setActiveEmbeddedRun(
   sessionId: string,
   handle: EmbeddedPiQueueHandle,
@@ -385,15 +389,24 @@ export function clearActiveEmbeddedRun(
   sessionKey?: string,
 ) {
   if (ACTIVE_EMBEDDED_RUNS.get(sessionId) === handle) {
+    const compactingForRetry = handle.isCompacting();
     ACTIVE_EMBEDDED_RUNS.delete(sessionId);
     ACTIVE_EMBEDDED_RUN_SNAPSHOTS.delete(sessionId);
     EMBEDDED_RUN_MODEL_SWITCH_REQUESTS.delete(sessionId);
     clearActiveRunSessionKeys(sessionId, sessionKey);
-    logSessionStateChange({ sessionId, sessionKey, state: "idle", reason: "run_completed" });
+    logSessionStateChange({
+      sessionId,
+      sessionKey,
+      state: compactingForRetry ? "processing" : "idle",
+      reason: compactingForRetry ? "attempt_completed_compaction_retry" : "run_completed",
+      terminal: !compactingForRetry,
+    });
     if (!sessionId.startsWith("probe-")) {
       diag.debug(`run cleared: sessionId=${sessionId} totalActive=${ACTIVE_EMBEDDED_RUNS.size}`);
     }
-    notifyEmbeddedRunEnded(sessionId);
+    if (!compactingForRetry || !isLogicalRunTerminalStrictEnabled()) {
+      notifyEmbeddedRunEnded(sessionId);
+    }
   } else {
     diag.debug(`run clear skipped: sessionId=${sessionId} reason=handle_mismatch`);
   }

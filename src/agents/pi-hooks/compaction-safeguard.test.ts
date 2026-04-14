@@ -7,6 +7,11 @@ import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-age
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/config.js";
 import {
+  onDiagnosticEvent,
+  resetDiagnosticEventsForTest,
+  type DiagnosticEventPayload,
+} from "../../infra/diagnostic-events.js";
+import {
   clearCompactionProviders,
   registerCompactionProvider,
 } from "../../plugins/compaction-provider.js";
@@ -64,6 +69,7 @@ beforeEach(() => {
 afterEach(() => {
   __testing.setSummarizeInStagesForTest();
   clearCompactionProviders();
+  resetDiagnosticEventsForTest();
 });
 
 function stubSessionManager(): ExtensionContext["sessionManager"] {
@@ -1332,6 +1338,108 @@ describe("compaction-safeguard recent-turn preservation", () => {
 
     expect(result.cancel).not.toBe(true);
     expect(mockSummarizeInStages).toHaveBeenCalledTimes(1);
+  });
+
+  it("emits observe diagnostics for empty summary on tool-heavy non-empty history without retrying", async () => {
+    mockSummarizeInStages.mockReset();
+    mockSummarizeInStages.mockResolvedValue("No prior history.");
+
+    const previousMode = process.env.OPENCLAW_COMPACTION_QUALITY_GATE_MODE;
+    process.env.OPENCLAW_COMPACTION_QUALITY_GATE_MODE = "observe";
+    const events: DiagnosticEventPayload[] = [];
+    const stop = onDiagnosticEvent((event) => {
+      events.push(event);
+    });
+
+    try {
+      const sessionManager = stubSessionManager();
+      const model = createAnthropicModelFixture();
+      setCompactionSafeguardRuntime(sessionManager, {
+        model,
+        recentTurnsPreserve: 0,
+      });
+
+      const compactionHandler = createCompactionHandler();
+      const getApiKeyMock = vi.fn().mockResolvedValue("test-key");
+      const mockContext = createCompactionContext({
+        sessionManager,
+        getApiKeyMock,
+      });
+      const event = {
+        preparation: {
+          messagesToSummarize: [
+            {
+              role: "user",
+              content: "Run tests and inspect /tmp/build.log for request ABC123.",
+              timestamp: 1,
+            },
+            {
+              role: "assistant",
+              content: [
+                {
+                  type: "toolUse",
+                  id: "tool-1",
+                  name: "exec",
+                  input: { cmd: "cat /tmp/build.log" },
+                },
+              ],
+              timestamp: 2,
+            } as unknown as AgentMessage,
+            {
+              role: "toolResult",
+              toolCallId: "tool-1",
+              toolName: "exec",
+              isError: false,
+              content: [
+                {
+                  type: "text",
+                  text: "ABC123 build log: 312 passing tests, one flaky retry recovered.",
+                },
+              ],
+              timestamp: 3,
+            } as unknown as AgentMessage,
+          ],
+          turnPrefixMessages: [],
+          firstKeptEntryId: "entry-1",
+          tokensBefore: 1_500,
+          fileOps: {
+            read: [],
+            edited: [],
+            written: [],
+          },
+          settings: { reserveTokens: 4_000 },
+          previousSummary: undefined,
+          isSplitTurn: false,
+        },
+        customInstructions: "",
+        signal: new AbortController().signal,
+      };
+
+      const result = (await compactionHandler(event, mockContext)) as {
+        cancel?: boolean;
+        compaction?: { summary?: string };
+      };
+
+      expect(result.cancel).not.toBe(true);
+      expect(result.compaction?.summary).toContain("No prior history.");
+      expect(mockSummarizeInStages).toHaveBeenCalledTimes(1);
+      const qualityEvents = events.filter((evt) => evt.type === "compaction.quality");
+      expect(qualityEvents).toHaveLength(1);
+      expect(qualityEvents[0]).toMatchObject({
+        mode: "observe",
+        reasonCodes: expect.arrayContaining(["EMPTY_SUMMARY_FOR_NON_EMPTY_HISTORY"]),
+        messageCount: 3,
+        toolResultCount: 1,
+        latestAskPresent: true,
+      });
+    } finally {
+      stop();
+      if (previousMode === undefined) {
+        delete process.env.OPENCLAW_COMPACTION_QUALITY_GATE_MODE;
+      } else {
+        process.env.OPENCLAW_COMPACTION_QUALITY_GATE_MODE = previousMode;
+      }
+    }
   });
 
   it("retries when generated summary misses headings even if preserved turns contain them", async () => {

@@ -1,5 +1,6 @@
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import { cleanupBrowserSessionsForLifecycleEnd } from "../browser-lifecycle-cleanup.js";
+import { emitDiagnosticEvent } from "../infra/diagnostic-events.js";
 import { formatErrorMessage, readErrorName } from "../infra/errors.js";
 import { defaultRuntime } from "../runtime.js";
 import { emitSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
@@ -19,6 +20,13 @@ import {
   SUBAGENT_ENDED_REASON_COMPLETE,
   type SubagentLifecycleEndedReason,
 } from "./subagent-lifecycle-events.js";
+import {
+  buildParentInboxTerminalPayload,
+  isParentInboxAuthoritativeEnabled,
+  readParentInboxTerminalPayloadForRun,
+  shadowWriteParentInboxTerminalEvent,
+  shouldWriteParentInboxProjection,
+} from "./subagent-parent-inbox-shadow.js";
 import {
   resolveCleanupCompletionReason,
   resolveDeferredCleanupDecision,
@@ -43,6 +51,68 @@ import type {
   SubagentAnnounceQueueStatus,
   SubagentPostEndHookStatus,
 } from "./subagent-registry.types.js";
+import {
+  persistSubagentTerminalTombstone,
+  recoverParentInboxTerminalPayloadFromTombstoneByRunId,
+} from "./subagent-terminal-tombstones.js";
+
+const SUBAGENT_TERMINAL_ORDER_DIAG_ENV = "OPENCLAW_SUBAGENT_TERMINAL_ORDER_DIAG";
+
+function isSubagentTerminalOrderDiagEnabled(): boolean {
+  const raw = process.env[SUBAGENT_TERMINAL_ORDER_DIAG_ENV]?.trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes";
+}
+
+function emitSubagentTerminalOrderDiagnostic(params: {
+  entry: SubagentRunRecord;
+  phase: "durable-commit" | "announce-attempt";
+  durableSessionTimingPersisted?: boolean;
+}) {
+  if (!isSubagentTerminalOrderDiagEnabled()) {
+    return;
+  }
+  emitDiagnosticEvent({
+    type: "subagent.terminal.order",
+    phase: params.phase,
+    childRunId: params.entry.runId,
+    parentRunId: params.entry.requesterSessionKey,
+    requesterSessionKey: params.entry.requesterSessionKey,
+    childSessionKey: params.entry.childSessionKey,
+    completionSignalStatus: params.entry.completionSignalStatus,
+    terminalStatus: params.entry.outcome?.status,
+    endedAt: params.entry.endedAt,
+    durableSessionTimingPersisted: params.durableSessionTimingPersisted,
+  });
+}
+
+function emitSubagentTerminalDiagnosticOnce(entry: SubagentRunRecord): boolean {
+  if (typeof entry.terminalDiagnosticEmittedAt === "number") {
+    return false;
+  }
+  const payload = buildParentInboxTerminalPayload(entry);
+  const artifactRefs = Array.isArray(payload.artifactRefs)
+    ? payload.artifactRefs.filter(
+        (value): value is string => typeof value === "string" && value.length > 0,
+      )
+    : undefined;
+  entry.terminalDiagnosticEmittedAt = Date.now();
+  emitDiagnosticEvent({
+    type: "subagent.terminal",
+    parentRunId: payload.parentRunId,
+    subagentRunId: payload.subagentRunId,
+    requesterSessionKey: entry.requesterSessionKey,
+    childSessionKey: entry.childSessionKey,
+    terminalStatus: payload.terminalStatus,
+    endedReason: payload.endedReason,
+    endedAt: typeof entry.endedAt === "number" ? entry.endedAt : Date.now(),
+    outputSummary: payload.outputSummary,
+    artifactRefs,
+    completionSignalStatus: entry.completionSignalStatus,
+    completionSignalPath: entry.completionSignalPath,
+    idempotencyKey: payload.idempotencyKey,
+  });
+  return true;
+}
 
 export function createSubagentRegistryLifecycleController(params: {
   runs: Map<string, SubagentRunRecord>;
@@ -117,6 +187,31 @@ export function createSubagentRegistryLifecycleController(params: {
         runId: maskRunId(args.runId),
         childSessionKey: maskSessionKey(args.childSessionKey),
         deliveryStatus: args.deliveryStatus,
+      });
+    }
+  };
+
+  const persistCleanupTombstone = async (args: {
+    entry: SubagentRunRecord;
+    cleanup: "delete" | "keep";
+    cleanupCompletedAt: number;
+    recoveryStatus: "not-needed" | "recovered" | "pending" | "failed";
+  }) => {
+    try {
+      const result = await persistSubagentTerminalTombstone(args.entry, {
+        cleanup: args.cleanup,
+        cleanupCompletedAt: args.cleanupCompletedAt,
+        recoveryStatus: args.recoveryStatus,
+      });
+      if (result.enabled) {
+        await recoverParentInboxTerminalPayloadFromTombstoneByRunId(args.entry.runId);
+      }
+    } catch (err) {
+      params.warn("failed to persist subagent terminal tombstone", {
+        err,
+        runId: args.entry.runId,
+        childSessionKey: args.entry.childSessionKey,
+        requesterSessionKey: args.entry.requesterSessionKey,
       });
     }
   };
@@ -603,6 +698,13 @@ export function createSubagentRegistryLifecycleController(params: {
       if (shouldDeleteAttachments) {
         await safeRemoveAttachmentsDir(entry);
       }
+      const cleanupCompletedAt = Date.now();
+      await persistCleanupTombstone({
+        entry,
+        cleanup,
+        cleanupCompletedAt,
+        recoveryStatus: "not-needed",
+      });
       if (cleanup === "delete") {
         entry.frozenResultText = undefined;
         entry.frozenResultCapturedAt = undefined;
@@ -611,12 +713,63 @@ export function createSubagentRegistryLifecycleController(params: {
         runId,
         entry,
         cleanup,
-        completedAt: Date.now(),
+        completedAt: cleanupCompletedAt,
       });
       return;
     }
 
     const now = Date.now();
+    if (isParentInboxAuthoritativeEnabled()) {
+      try {
+        const recovered = await readParentInboxTerminalPayloadForRun(entry);
+        if (recovered) {
+          entry.completionAnnouncedAt = now;
+          entry.completionSignalStatus = "delivered";
+          entry.completionSignalPath = "external-delivery";
+          entry.completionSignalAt = now;
+          params.persist();
+          safeSetSubagentTaskDeliveryStatus({
+            runId,
+            childSessionKey: entry.childSessionKey,
+            deliveryStatus: "delivered",
+          });
+          entry.wakeOnDescendantSettle = undefined;
+          entry.fallbackFrozenResultText = undefined;
+          entry.fallbackFrozenResultCapturedAt = undefined;
+          const completionReason = resolveCleanupCompletionReason(entry);
+          await emitCompletionEndedHookIfNeeded(entry, completionReason);
+          const shouldDeleteAttachments = cleanup === "delete" || !entry.retainAttachmentsOnKeep;
+          if (shouldDeleteAttachments) {
+            await safeRemoveAttachmentsDir(entry);
+          }
+          await persistCleanupTombstone({
+            entry,
+            cleanup,
+            cleanupCompletedAt: now,
+            recoveryStatus: "recovered",
+          });
+          if (cleanup === "delete") {
+            entry.frozenResultText = undefined;
+            entry.frozenResultCapturedAt = undefined;
+          }
+          completeCleanupBookkeeping({
+            runId,
+            entry,
+            cleanup,
+            completedAt: now,
+          });
+          return;
+        }
+      } catch (err) {
+        params.warn("failed to recover subagent terminal parent inbox item", {
+          err,
+          runId: entry.runId,
+          childSessionKey: entry.childSessionKey,
+          requesterSessionKey: entry.requesterSessionKey,
+        });
+      }
+    }
+
     const deferredDecision = resolveDeferredCleanupDecision({
       entry,
       now,
@@ -660,6 +813,12 @@ export function createSubagentRegistryLifecycleController(params: {
       }
       const completionReason = resolveCleanupCompletionReason(entry);
       logAnnounceGiveUp(entry, deferredDecision.reason);
+      await persistCleanupTombstone({
+        entry,
+        cleanup,
+        cleanupCompletedAt: now,
+        recoveryStatus: "failed",
+      });
       // Giving up on announce delivery is terminal for cleanup even if the
       // best-effort hook is still resolving.
       completeCleanupBookkeeping({
@@ -722,6 +881,11 @@ export function createSubagentRegistryLifecycleController(params: {
       }
     };
 
+    emitSubagentTerminalOrderDiagnostic({
+      entry,
+      phase: "announce-attempt",
+    });
+
     void params
       .runSubagentAnnounceFlow({
         childSessionKey: entry.childSessionKey,
@@ -781,6 +945,7 @@ export function createSubagentRegistryLifecycleController(params: {
       entry.cleanupHandled = false;
       entry.cleanupCompletedAt = undefined;
       entry.completionAnnouncedAt = undefined;
+      entry.terminalDiagnosticEmittedAt = undefined;
       mutated = true;
     }
 
@@ -823,14 +988,36 @@ export function createSubagentRegistryLifecycleController(params: {
       outcome: completeParams.outcome,
     });
 
+    let durableSessionTimingPersisted = true;
     try {
       await persistSubagentSessionTiming(entry);
     } catch (err) {
+      durableSessionTimingPersisted = false;
       params.warn("failed to persist subagent session timing", {
         err,
         runId: entry.runId,
         childSessionKey: entry.childSessionKey,
       });
+    }
+    emitSubagentTerminalOrderDiagnostic({
+      entry,
+      phase: "durable-commit",
+      durableSessionTimingPersisted,
+    });
+    if (emitSubagentTerminalDiagnosticOnce(entry)) {
+      params.persist();
+    }
+    if (shouldWriteParentInboxProjection()) {
+      try {
+        await shadowWriteParentInboxTerminalEvent(entry);
+      } catch (err) {
+        params.warn("failed to write subagent terminal parent inbox item", {
+          err,
+          runId: entry.runId,
+          childSessionKey: entry.childSessionKey,
+          requesterSessionKey: entry.requesterSessionKey,
+        });
+      }
     }
 
     const suppressedForSteerRestart = params.suppressAnnounceForSteerRestart(entry);

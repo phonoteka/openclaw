@@ -1,5 +1,19 @@
-import { describe, expect, it } from "vitest";
-import { resolveAnnounceOrigin } from "./subagent-announce-origin.js";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  deliverSubagentAnnouncement,
+  resolveAnnounceOrigin,
+  __testing,
+} from "./subagent-announce-delivery.js";
+
+type GatewayCall = {
+  method?: string;
+  expectFinal?: boolean;
+  params?: Record<string, unknown>;
+};
+
+afterEach(() => {
+  __testing.setDepsForTest();
+});
 
 describe("resolveAnnounceOrigin telegram forum topics", () => {
   it("preserves stored forum topic thread ids when requester origin omits one for the same chat", () => {
@@ -59,5 +73,50 @@ describe("resolveAnnounceOrigin telegram forum topics", () => {
       channel: "telegram",
       to: "telegram:-1001234567890",
     });
+  });
+});
+
+describe("deliverSubagentAnnouncement bootstrap context", () => {
+  it("uses lightweight bootstrap for completion direct parent agent calls", async () => {
+    const calls: GatewayCall[] = [];
+    __testing.setDepsForTest({
+      callGateway: async (request: unknown) => {
+        calls.push(request as GatewayCall);
+        return {};
+      },
+      loadConfig: () =>
+        ({
+          session: {
+            mainKey: "main",
+            scope: "per-sender",
+            store: "/tmp/openclaw-subagent-announce-delivery-test-sessions.json",
+          },
+        }) as never,
+    });
+
+    await deliverSubagentAnnouncement({
+      requesterSessionKey: "agent:main:telegram:group:-100123:topic:8116",
+      triggerMessage: "child finished",
+      steerMessage: "child finished",
+      targetRequesterSessionKey: "agent:main:telegram:group:-100123:topic:8116",
+      requesterIsSubagent: false,
+      expectsCompletionMessage: true,
+      directIdempotencyKey: "announce:test",
+      requesterOrigin: {
+        channel: "telegram",
+        to: "telegram:-100123",
+        threadId: "8116",
+      },
+      directOrigin: {
+        channel: "telegram",
+        to: "telegram:-100123",
+        threadId: "8116",
+      },
+    });
+
+    const directAgentCall = calls.find((call) => call.method === "agent");
+    expect(directAgentCall?.expectFinal).toBe(false);
+    expect(directAgentCall?.params?.bootstrapContextMode).toBe("lightweight");
+    expect(directAgentCall?.params?.bootstrapContextRunKind).toBe("default");
   });
 });

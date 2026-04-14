@@ -274,6 +274,40 @@ describe("subagent registry persistence", () => {
     expect(match).toBeFalsy();
   });
 
+  it("reopens stale completion cleanup records that never completed cleanup", async () => {
+    const persisted = {
+      version: 2,
+      runs: {
+        "run-stale-completion": {
+          runId: "run-stale-completion",
+          childSessionKey: "agent:main:subagent:stale-completion",
+          requesterSessionKey: "agent:main:main",
+          requesterDisplayKey: "main",
+          task: "stale completion announce",
+          cleanup: "keep",
+          createdAt: 1,
+          startedAt: 1,
+          endedAt: 2,
+          expectsCompletionMessage: true,
+          cleanupHandled: true,
+        },
+      },
+    };
+    const registryPath = await writePersistedRegistry(persisted);
+
+    const restored = loadSubagentRegistryFromDisk();
+    const entry = restored.get("run-stale-completion");
+
+    expect(entry?.cleanupHandled).toBe(false);
+    expect(entry?.cleanupCompletedAt).toBeUndefined();
+
+    const after = await readPersistedRun<{ cleanupHandled?: boolean }>(
+      registryPath,
+      "run-stale-completion",
+    );
+    expect(after?.cleanupHandled).toBe(false);
+  });
+
   it("maps legacy announce fields into cleanup state", async () => {
     const persisted = {
       version: 1,

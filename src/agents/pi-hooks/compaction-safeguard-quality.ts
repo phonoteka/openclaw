@@ -18,6 +18,7 @@ const STRICT_EXACT_IDENTIFIERS_INSTRUCTION =
   "For ## Exact identifiers, preserve literal values exactly as seen (IDs, URLs, file paths, ports, hashes, dates, times).";
 const POLICY_OFF_EXACT_IDENTIFIERS_INSTRUCTION =
   "For ## Exact identifiers, include identifiers only when needed for continuity; do not enforce literal-preservation rules.";
+export const EMPTY_SUMMARY_FOR_NON_EMPTY_HISTORY = "EMPTY_SUMMARY_FOR_NON_EMPTY_HISTORY";
 
 export function wrapUntrustedInstructionBlock(label: string, text: string): string {
   return wrapUntrustedPromptDataBlock({
@@ -77,6 +78,14 @@ function normalizedSummaryLines(summary: string): string[] {
     .split(/\r?\n/u)
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
+}
+
+function isEmptyHistorySummaryForNonEmptyInput(summary: string): boolean {
+  const normalized = summary.replace(/\s+/g, " ").trim().toLowerCase();
+  if (normalized === "no prior history" || normalized === "no prior history.") {
+    return true;
+  }
+  return normalized.includes("## decisions no prior history.");
 }
 
 function hasRequiredSummarySections(summary: string): boolean {
@@ -221,8 +230,17 @@ export function auditSummaryQuality(params: {
   identifiers: string[];
   latestAsk: string | null;
   identifierPolicy?: CompactionSummarizationInstructions["identifierPolicy"];
+  messageStats?: {
+    messageCount: number;
+  };
 }): { ok: boolean; reasons: string[] } {
   const reasons: string[] = [];
+  if (
+    (params.messageStats?.messageCount ?? 0) > 0 &&
+    isEmptyHistorySummaryForNonEmptyInput(params.summary)
+  ) {
+    reasons.push(EMPTY_SUMMARY_FOR_NON_EMPTY_HISTORY);
+  }
   const lines = new Set(normalizedSummaryLines(params.summary));
   for (const section of REQUIRED_SUMMARY_SECTIONS) {
     if (!lines.has(section)) {

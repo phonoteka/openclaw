@@ -7,6 +7,7 @@ import {
 } from "../shared/string-coerce.js";
 import { resolveRuntimeServiceVersion } from "../version.js";
 import { pickBestEffortPrimaryLanIPv4 } from "./network-discovery-display.js";
+import { buildRuntimeDeployIdentity } from "./runtime-deploy-identity.js";
 
 export type SystemPresence = {
   host?: string;
@@ -22,6 +23,11 @@ export type SystemPresence = {
   roles?: string[];
   scopes?: string[];
   instanceId?: string;
+  sourceRoot?: string;
+  gitCommit?: string;
+  gitDirty?: string;
+  buildTimestamp?: string;
+  startedAt?: string;
   text: string;
   ts: number;
 };
@@ -50,6 +56,7 @@ function initSelfPresence() {
   const host = os.hostname();
   const ip = resolvePrimaryIPv4() ?? undefined;
   const version = resolveRuntimeServiceVersion(process.env);
+  const deployIdentity = buildRuntimeDeployIdentity();
   const modelIdentifier = (() => {
     const p = os.platform();
     if (p === "darwin") {
@@ -100,6 +107,12 @@ function initSelfPresence() {
     platform,
     deviceFamily,
     modelIdentifier,
+    sourceRoot: deployIdentity.sourceRoot,
+    gitCommit: deployIdentity.gitCommit ?? undefined,
+    gitDirty:
+      deployIdentity.gitDirty === null ? undefined : deployIdentity.gitDirty ? "true" : "false",
+    buildTimestamp: deployIdentity.buildTimestamp ?? undefined,
+    startedAt: deployIdentity.serviceStartedAt,
     mode: "gateway",
     reason: "self",
     text,

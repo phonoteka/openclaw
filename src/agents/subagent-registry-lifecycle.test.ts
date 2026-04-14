@@ -1,4 +1,8 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { onDiagnosticEvent, resetDiagnosticEventsForTest } from "../infra/diagnostic-events.js";
 import { SUBAGENT_ENDED_REASON_COMPLETE } from "./subagent-lifecycle-events.js";
 import { createSubagentRegistryLifecycleController } from "./subagent-registry-lifecycle.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
@@ -125,6 +129,7 @@ function createLifecycleController({
 describe("subagent registry lifecycle hardening", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetDiagnosticEventsForTest();
     browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd.mockClear();
   });
 
@@ -237,6 +242,209 @@ describe("subagent registry lifecycle hardening", () => {
         childSessionKey: entry.childSessionKey,
       }),
     );
+  });
+
+  it("emits durable terminal diagnostic before announce attempt behind flag", async () => {
+    const previousFlag = process.env.OPENCLAW_SUBAGENT_TERMINAL_ORDER_DIAG;
+    process.env.OPENCLAW_SUBAGENT_TERMINAL_ORDER_DIAG = "1";
+    const events: Array<Record<string, unknown>> = [];
+    const stop = onDiagnosticEvent((event) => {
+      events.push(event as unknown as Record<string, unknown>);
+    });
+
+    try {
+      const persist = vi.fn();
+      const entry = createRunEntry({
+        runId: "run-terminal-order",
+        requesterSessionKey: "agent:main:parent",
+        requesterDisplayKey: "parent",
+        childSessionKey: "agent:main:subagent:terminal-child",
+        expectsCompletionMessage: true,
+      });
+      const runSubagentAnnounceFlow = vi.fn(async () => true);
+
+      const controller = createLifecycleController({
+        entry,
+        persist,
+        runSubagentAnnounceFlow,
+      });
+
+      await expect(
+        controller.completeSubagentRun({
+          runId: entry.runId,
+          endedAt: 4_000,
+          outcome: { status: "ok" },
+          reason: SUBAGENT_ENDED_REASON_COMPLETE,
+          triggerCleanup: true,
+        }),
+      ).resolves.toBeUndefined();
+
+      expect(runSubagentAnnounceFlow).toHaveBeenCalledTimes(1);
+      const orderEvents = events.filter((event) => event.type === "subagent.terminal.order");
+      expect(orderEvents.map((event) => event.phase)).toEqual([
+        "durable-commit",
+        "announce-attempt",
+      ]);
+      expect(orderEvents[0]).toMatchObject({
+        childRunId: "run-terminal-order",
+        parentRunId: "agent:main:parent",
+        requesterSessionKey: "agent:main:parent",
+        childSessionKey: "agent:main:subagent:terminal-child",
+        completionSignalStatus: "persisted",
+        terminalStatus: "ok",
+      });
+      const terminalEvents = events.filter((event) => event.type === "subagent.terminal");
+      expect(terminalEvents).toEqual([
+        expect.objectContaining({
+          parentRunId: "agent:main:parent",
+          subagentRunId: "run-terminal-order",
+          requesterSessionKey: "agent:main:parent",
+          childSessionKey: "agent:main:subagent:terminal-child",
+          terminalStatus: "completed",
+          endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+          endedAt: 4_000,
+          outputSummary: "final completion reply",
+          completionSignalStatus: "persisted",
+          completionSignalPath: "runtime-event",
+          idempotencyKey: "subagent-terminal:agent:main:parent:run-terminal-order",
+        }),
+      ]);
+    } finally {
+      stop();
+      resetDiagnosticEventsForTest();
+      if (previousFlag === undefined) {
+        delete process.env.OPENCLAW_SUBAGENT_TERMINAL_ORDER_DIAG;
+      } else {
+        process.env.OPENCLAW_SUBAGENT_TERMINAL_ORDER_DIAG = previousFlag;
+      }
+    }
+  });
+
+  it("emits subagent terminal diagnostic only once when completion is replayed", async () => {
+    const events: Array<Record<string, unknown>> = [];
+    const stop = onDiagnosticEvent((event) => {
+      events.push(event as unknown as Record<string, unknown>);
+    });
+
+    try {
+      const persist = vi.fn();
+      const entry = createRunEntry({
+        runId: "run-terminal-replay",
+        requesterSessionKey: "agent:main:parent",
+        requesterDisplayKey: "parent",
+        childSessionKey: "agent:main:subagent:terminal-replay-child",
+        expectsCompletionMessage: false,
+      });
+      const controller = createLifecycleController({
+        entry,
+        persist,
+        runSubagentAnnounceFlow: vi.fn(async () => false),
+      });
+      const completeParams = {
+        runId: entry.runId,
+        endedAt: 4_000,
+        outcome: { status: "ok" } as const,
+        reason: SUBAGENT_ENDED_REASON_COMPLETE,
+        triggerCleanup: false,
+      };
+
+      await controller.completeSubagentRun(completeParams);
+      await controller.completeSubagentRun(completeParams);
+
+      const terminalEvents = events.filter((event) => event.type === "subagent.terminal");
+      expect(terminalEvents).toEqual([
+        expect.objectContaining({
+          subagentRunId: "run-terminal-replay",
+          idempotencyKey: "subagent-terminal:agent:main:parent:run-terminal-replay",
+        }),
+      ]);
+      expect(entry.terminalDiagnosticEmittedAt).toBeTypeOf("number");
+    } finally {
+      stop();
+      resetDiagnosticEventsForTest();
+    }
+  });
+
+  it("shadow-writes idempotent parent inbox terminal items behind flag without changing announce", async () => {
+    const previousFlag = process.env.OPENCLAW_PARENT_INBOX_SHADOW;
+    const previousStateDir = process.env.OPENCLAW_STATE_DIR;
+    const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-parent-inbox-"));
+    process.env.OPENCLAW_PARENT_INBOX_SHADOW = "1";
+    process.env.OPENCLAW_STATE_DIR = stateDir;
+
+    try {
+      const persist = vi.fn();
+      const entry = createRunEntry({
+        runId: "run-parent-inbox",
+        requesterSessionKey: "agent:main:parent",
+        requesterDisplayKey: "parent",
+        childSessionKey: "agent:main:subagent:inbox-child",
+        expectsCompletionMessage: true,
+      });
+      const runSubagentAnnounceFlow = vi.fn(async () => true);
+
+      const controller = createLifecycleController({
+        entry,
+        persist,
+        runSubagentAnnounceFlow,
+      });
+
+      await controller.completeSubagentRun({
+        runId: entry.runId,
+        endedAt: 4_000,
+        outcome: { status: "ok" },
+        reason: SUBAGENT_ENDED_REASON_COMPLETE,
+        triggerCleanup: true,
+      });
+      await controller.completeSubagentRun({
+        runId: entry.runId,
+        endedAt: 4_000,
+        outcome: { status: "ok" },
+        reason: SUBAGENT_ENDED_REASON_COMPLETE,
+        triggerCleanup: true,
+      });
+
+      expect(runSubagentAnnounceFlow).toHaveBeenCalledTimes(1);
+
+      const projectionPath = path.join(stateDir, "projections", "parent-inbox.json");
+      const projection = JSON.parse(await fs.readFile(projectionPath, "utf8")) as {
+        items: Record<
+          string,
+          {
+            parentRunId: string;
+            subagentRunId: string;
+            terminalStatus: string;
+            endedReason: string;
+            endedAt: string;
+            outputSummary: string;
+            idempotencyKey: string;
+          }
+        >;
+      };
+      const items = Object.values(projection.items);
+      expect(items).toHaveLength(1);
+      expect(items[0]).toMatchObject({
+        parentRunId: "agent:main:parent",
+        subagentRunId: "run-parent-inbox",
+        terminalStatus: "completed",
+        endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+        endedAt: "1970-01-01T00:00:04.000Z",
+        outputSummary: "final completion reply",
+        idempotencyKey: "subagent-terminal:agent:main:parent:run-parent-inbox",
+      });
+    } finally {
+      if (previousFlag === undefined) {
+        delete process.env.OPENCLAW_PARENT_INBOX_SHADOW;
+      } else {
+        process.env.OPENCLAW_PARENT_INBOX_SHADOW = previousFlag;
+      }
+      if (previousStateDir === undefined) {
+        delete process.env.OPENCLAW_STATE_DIR;
+      } else {
+        process.env.OPENCLAW_STATE_DIR = previousStateDir;
+      }
+      await fs.rm(stateDir, { recursive: true, force: true });
+    }
   });
 
   it("does not wait for a completion reply when the run does not expect one", async () => {
@@ -431,5 +639,82 @@ describe("subagent registry lifecycle hardening", () => {
       browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd,
     ).not.toHaveBeenCalled();
     expect(runSubagentAnnounceFlow).not.toHaveBeenCalled();
+  });
+
+  it("recovers parent-visible terminal completion from authoritative inbox when announce fails", async () => {
+    const previousAuthoritativeFlag = process.env.OPENCLAW_PARENT_INBOX_AUTHORITATIVE;
+    const previousStateDir = process.env.OPENCLAW_STATE_DIR;
+    const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-parent-inbox-auth-"));
+    process.env.OPENCLAW_PARENT_INBOX_AUTHORITATIVE = "1";
+    process.env.OPENCLAW_STATE_DIR = stateDir;
+
+    try {
+      const persist = vi.fn();
+      const entry = createRunEntry({
+        runId: "run-parent-inbox-authoritative",
+        requesterSessionKey: "agent:main:parent",
+        requesterDisplayKey: "parent",
+        childSessionKey: "agent:main:subagent:inbox-authoritative-child",
+        expectsCompletionMessage: true,
+      });
+      const runSubagentAnnounceFlow = vi.fn(async () => false);
+
+      const controller = createLifecycleController({
+        entry,
+        persist,
+        runSubagentAnnounceFlow,
+      });
+
+      await controller.completeSubagentRun({
+        runId: entry.runId,
+        endedAt: 5_000,
+        outcome: { status: "ok" },
+        reason: SUBAGENT_ENDED_REASON_COMPLETE,
+        triggerCleanup: true,
+      });
+
+      await vi.waitFor(() => {
+        expect(entry.completionAnnouncedAt).toBeTypeOf("number");
+      });
+
+      expect(runSubagentAnnounceFlow).toHaveBeenCalledTimes(1);
+      expect(taskExecutorMocks.setDetachedTaskDeliveryStatusByRunId).toHaveBeenCalledWith({
+        runId: "run-parent-inbox-authoritative",
+        runtime: "subagent",
+        sessionKey: "agent:main:subagent:inbox-authoritative-child",
+        deliveryStatus: "delivered",
+      });
+      expect(entry.completionSignalStatus).toBe("delivered");
+      expect(entry.completionSignalPath).toBe("external-delivery");
+
+      await controller.completeSubagentRun({
+        runId: entry.runId,
+        endedAt: 5_000,
+        outcome: { status: "ok" },
+        reason: SUBAGENT_ENDED_REASON_COMPLETE,
+        triggerCleanup: true,
+      });
+
+      expect(runSubagentAnnounceFlow).toHaveBeenCalledTimes(1);
+      const projectionPath = path.join(stateDir, "projections", "parent-inbox.json");
+      const projection = JSON.parse(await fs.readFile(projectionPath, "utf8")) as {
+        items: Record<string, unknown>;
+      };
+      expect(Object.keys(projection.items)).toEqual([
+        "subagent-terminal:agent:main:parent:run-parent-inbox-authoritative",
+      ]);
+    } finally {
+      if (previousAuthoritativeFlag === undefined) {
+        delete process.env.OPENCLAW_PARENT_INBOX_AUTHORITATIVE;
+      } else {
+        process.env.OPENCLAW_PARENT_INBOX_AUTHORITATIVE = previousAuthoritativeFlag;
+      }
+      if (previousStateDir === undefined) {
+        delete process.env.OPENCLAW_STATE_DIR;
+      } else {
+        process.env.OPENCLAW_STATE_DIR = previousStateDir;
+      }
+      await fs.rm(stateDir, { recursive: true, force: true });
+    }
   });
 });

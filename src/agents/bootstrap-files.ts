@@ -1,11 +1,10 @@
 import fs from "node:fs/promises";
+import path from "node:path";
 import type { AgentContextInjection } from "../config/types.agent-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeOptionalString } from "../shared/string-coerce.js";
-import { resolveSessionAgentIds } from "./agent-scope.js";
 import { getOrLoadBootstrapFiles } from "./bootstrap-cache.js";
 import { applyBootstrapHookOverrides } from "./bootstrap-hooks.js";
-import { shouldIncludeHeartbeatGuidanceForSystemPrompt } from "./heartbeat-system-prompt.js";
 import type { EmbeddedContextFile } from "./pi-embedded-helpers.js";
 import {
   buildBootstrapContextFiles,
@@ -25,6 +24,7 @@ export type BootstrapContextRunKind = "default" | "heartbeat" | "cron";
 const CONTINUATION_SCAN_MAX_TAIL_BYTES = 256 * 1024;
 const CONTINUATION_SCAN_MAX_RECORDS = 500;
 export const FULL_BOOTSTRAP_COMPLETED_CUSTOM_TYPE = "openclaw:bootstrap-context:full";
+const CONTROL_PLANE_BOOTSTRAP_FILENAMES = new Set([DEFAULT_HEARTBEAT_FILENAME, "CRON_INTAKE.md"]);
 
 export function resolveContextInjectionMode(config?: OpenClawConfig): AgentContextInjection {
   return config?.agents?.defaults?.contextInjection ?? "always";
@@ -147,38 +147,30 @@ function applyContextModeFilter(params: {
 }
 
 function shouldExcludeHeartbeatBootstrapFile(params: {
-  config?: OpenClawConfig;
   sessionKey?: string;
   sessionId?: string;
   agentId?: string;
   runKind?: BootstrapContextRunKind;
 }): boolean {
-  if (!params.config || params.runKind === "heartbeat") {
-    return false;
-  }
-  const { defaultAgentId, sessionAgentId } = resolveSessionAgentIds({
-    sessionKey: params.sessionKey ?? params.sessionId,
-    config: params.config,
-    agentId: params.agentId,
-  });
-  if (sessionAgentId !== defaultAgentId) {
-    return false;
-  }
-  return !shouldIncludeHeartbeatGuidanceForSystemPrompt({
-    config: params.config,
-    agentId: sessionAgentId,
-    defaultAgentId,
-  });
+  return params.runKind !== "heartbeat";
 }
 
-function filterHeartbeatBootstrapFile(
+function isControlPlaneBootstrapFile(file: WorkspaceBootstrapFile): boolean {
+  const pathBase = typeof file.path === "string" ? path.basename(file.path) : "";
+  return (
+    CONTROL_PLANE_BOOTSTRAP_FILENAMES.has(file.name) ||
+    CONTROL_PLANE_BOOTSTRAP_FILENAMES.has(pathBase)
+  );
+}
+
+function filterControlPlaneBootstrapFiles(
   files: WorkspaceBootstrapFile[],
   excludeHeartbeatBootstrapFile: boolean,
 ): WorkspaceBootstrapFile[] {
   if (!excludeHeartbeatBootstrapFile) {
     return files;
   }
-  return files.filter((file) => file.name !== DEFAULT_HEARTBEAT_FILENAME);
+  return files.filter((file) => !isControlPlaneBootstrapFile(file));
 }
 
 export async function resolveBootstrapFilesForRun(params: {
@@ -214,7 +206,7 @@ export async function resolveBootstrapFilesForRun(params: {
     agentId: params.agentId,
   });
   return sanitizeBootstrapFiles(
-    filterHeartbeatBootstrapFile(updated, excludeHeartbeatBootstrapFile),
+    filterControlPlaneBootstrapFiles(updated, excludeHeartbeatBootstrapFile),
     params.warn,
   );
 }

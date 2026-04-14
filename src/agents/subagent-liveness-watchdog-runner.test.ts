@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { runSubagentLivenessWatchdogOnce } from "./subagent-liveness-watchdog-runner.js";
-import { createEmptySubagentLivenessWatchdogState } from "./subagent-liveness-watchdog.js";
+import {
+  buildOpenClawSubagentSupervisorInputs,
+  createEmptySubagentLivenessWatchdogState,
+} from "./subagent-liveness-watchdog.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
 const NOW = Date.parse("2026-04-14T10:00:00.000Z");
@@ -76,5 +79,48 @@ describe("subagent liveness watchdog runner", () => {
       sessionKey: "agent:worker:subagent:child-1",
     });
     expect(result.state.runs["run-1"]?.abortCycles).toBe(1);
+  });
+
+  it("merges registry runs with session-level spawned children", async () => {
+    const sendSession = vi.fn(async () => {});
+    const registryRun = makeRun({ runId: "fresh-registry-run", createdAt: NOW - 1_000 });
+
+    const result = await runSubagentLivenessWatchdogOnce({
+      cfg: { agents: { defaults: { subagents: { watchdog: { enabled: true } } } } },
+      deps: {
+        now: () => NOW,
+        loadRuns: () => [registryRun],
+        loadSupervisorInputs: ({ registryRuns }) =>
+          buildOpenClawSubagentSupervisorInputs({
+            registryRuns,
+            sessions: {
+              "agent:main:subagent:diagnostic": {
+                sessionId: "sess-child",
+                updatedAt: NOW - 20 * 60_000,
+                startedAt: NOW - 20 * 60_000,
+                status: "running",
+                spawnedBy: "agent:main:main",
+              },
+            },
+          }),
+        loadState: createEmptySubagentLivenessWatchdogState,
+        saveState: vi.fn(),
+        sendSession,
+      },
+    });
+
+    expect(result.planned).toMatchObject([
+      {
+        kind: "soft_prompt_child",
+        runId: "session:agent:main:subagent:diagnostic",
+        childSessionKey: "agent:main:subagent:diagnostic",
+        providerId: "session-store",
+      },
+    ]);
+    expect(sendSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionKey: "agent:main:subagent:diagnostic",
+      }),
+    );
   });
 });

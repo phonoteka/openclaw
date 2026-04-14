@@ -543,6 +543,38 @@ describe("compactEmbeddedPiSessionDirect hooks", () => {
     });
   });
 
+  it("enqueues post-write memory indexing before manager lookup behind async index flag", async () => {
+    const previousFlag = process.env.OPENCLAW_MEMORY_INDEX_ASYNC;
+    process.env.OPENCLAW_MEMORY_INDEX_ASYNC = "1";
+    const sync = vi.fn<PostCompactionSync>(async () => {});
+    const syncStarted = createDeferred<PostCompactionSyncParams>();
+    sync.mockImplementation(async (params) => {
+      syncStarted.resolve(params as PostCompactionSyncParams);
+    });
+    getMemorySearchManagerMock.mockResolvedValue({ manager: { sync } });
+
+    try {
+      await compactTesting.runPostCompactionSideEffects({
+        config: compactionConfig("async"),
+        sessionKey: TEST_SESSION_KEY,
+        sessionFile: TEST_SESSION_FILE,
+      });
+
+      expect(getMemorySearchManagerMock).not.toHaveBeenCalled();
+      await expect(syncStarted.promise).resolves.toEqual({
+        reason: "post-compaction",
+        sessionFiles: [TEST_SESSION_FILE],
+      });
+      expect(getMemorySearchManagerMock).toHaveBeenCalledTimes(1);
+    } finally {
+      if (previousFlag === undefined) {
+        delete process.env.OPENCLAW_MEMORY_INDEX_ASYNC;
+      } else {
+        process.env.OPENCLAW_MEMORY_INDEX_ASYNC = previousFlag;
+      }
+    }
+  });
+
   it("skips compaction when the transcript only contains boilerplate replies and tool output", async () => {
     const messages = [
       { role: "user", content: "<b>HEARTBEAT_OK</b>", timestamp: 1 },

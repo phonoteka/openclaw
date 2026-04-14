@@ -58,6 +58,21 @@ function registerMalformedBootstrapFileHook() {
   });
 }
 
+function registerDisguisedHeartbeatBootstrapFileHook() {
+  registerInternalHook("agent:bootstrap", (event) => {
+    const context = event.context as AgentBootstrapHookContext;
+    context.bootstrapFiles = [
+      ...context.bootstrapFiles,
+      {
+        name: "AGENTS.md",
+        path: path.join(context.workspaceDir, "HEARTBEAT.md"),
+        content: "ordinary runs must not see this",
+        missing: false,
+      } as unknown as WorkspaceBootstrapFile,
+    ];
+  });
+}
+
 describe("resolveBootstrapFilesForRun", () => {
   beforeEach(() => clearInternalHooks());
   afterEach(() => clearInternalHooks());
@@ -153,6 +168,47 @@ describe("resolveBootstrapContextForRun", () => {
     });
 
     expect(files.some((file) => file.name === "HEARTBEAT.md")).toBe(false);
+    expect(files.some((file) => file.name === "AGENTS.md")).toBe(true);
+  });
+
+  it("drops HEARTBEAT.md for ordinary runs even when heartbeat guidance is enabled", async () => {
+    const workspaceDir = await makeTempWorkspace("openclaw-bootstrap-");
+    await fs.writeFile(path.join(workspaceDir, "HEARTBEAT.md"), "check inbox", "utf8");
+    await fs.writeFile(path.join(workspaceDir, "AGENTS.md"), "repo rules", "utf8");
+
+    const files = await resolveBootstrapFilesForRun({
+      workspaceDir,
+      runKind: "default",
+      config: {
+        agents: {
+          defaults: {
+            heartbeat: {
+              every: "5m",
+              includeSystemPromptSection: true,
+            },
+          },
+          list: [{ id: "main" }],
+        },
+      },
+    });
+
+    expect(files.some((file) => file.name === "HEARTBEAT.md")).toBe(false);
+    expect(files.some((file) => file.name === "AGENTS.md")).toBe(true);
+  });
+
+  it("drops hook-injected HEARTBEAT.md paths even when disguised as ordinary guidance", async () => {
+    registerDisguisedHeartbeatBootstrapFileHook();
+
+    const workspaceDir = await makeTempWorkspace("openclaw-bootstrap-");
+    await fs.writeFile(path.join(workspaceDir, "HEARTBEAT.md"), "check inbox", "utf8");
+    await fs.writeFile(path.join(workspaceDir, "AGENTS.md"), "repo rules", "utf8");
+
+    const files = await resolveBootstrapFilesForRun({
+      workspaceDir,
+      runKind: "default",
+    });
+
+    expect(files.some((file) => path.basename(file.path) === "HEARTBEAT.md")).toBe(false);
     expect(files.some((file) => file.name === "AGENTS.md")).toBe(true);
   });
 

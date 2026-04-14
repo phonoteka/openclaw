@@ -4,6 +4,7 @@ import type { AgentMessage } from "@mariozechner/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext, FileOperations } from "@mariozechner/pi-coding-agent";
 import { extractSections } from "../../auto-reply/reply/post-compaction-context.js";
 import { openBoundaryFile } from "../../infra/boundary-file-read.js";
+import { emitDiagnosticEvent } from "../../infra/diagnostic-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { isAbortError } from "../../infra/unhandled-rejections.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -66,9 +67,55 @@ const DEFAULT_QUALITY_GUARD_MAX_RETRIES = 1;
 const MAX_RECENT_TURNS_PRESERVE = 12;
 const MAX_QUALITY_GUARD_MAX_RETRIES = 3;
 const MAX_RECENT_TURN_TEXT_CHARS = 600;
+const COMPACTION_QUALITY_GATE_MODE_ENV = "OPENCLAW_COMPACTION_QUALITY_GATE_MODE";
 const compactionSafeguardDeps = {
   summarizeInStages,
 };
+
+type CompactionQualityGateMode = "off" | "observe";
+
+function resolveCompactionQualityGateMode(): CompactionQualityGateMode {
+  const raw = process.env[COMPACTION_QUALITY_GATE_MODE_ENV]?.trim().toLowerCase();
+  return raw === "observe" ? "observe" : "off";
+}
+
+function countToolResultMessages(messages: AgentMessage[]): number {
+  return messages.filter((message) => (message as { role?: unknown }).role === "toolResult").length;
+}
+
+function countToolCalls(messages: AgentMessage[]): number {
+  let count = 0;
+  for (const message of messages) {
+    if ((message as { role?: unknown }).role !== "assistant") {
+      continue;
+    }
+    count += extractToolCallsFromAssistant(
+      message as Extract<AgentMessage, { role: "assistant" }>,
+    ).length;
+  }
+  return count;
+}
+
+function emitObserveCompactionQualityDiagnostic(params: {
+  reasons: string[];
+  messages: AgentMessage[];
+  summary: string;
+  latestAsk: string | null;
+  identifiers: string[];
+}) {
+  emitDiagnosticEvent({
+    type: "compaction.quality",
+    mode: "observe",
+    action: "report",
+    reasonCodes: params.reasons,
+    messageCount: params.messages.length,
+    toolResultCount: countToolResultMessages(params.messages),
+    toolCallCount: countToolCalls(params.messages),
+    summaryChars: params.summary.length,
+    latestAskPresent: params.latestAsk !== null,
+    identifiersCount: params.identifiers.length,
+  });
+}
 
 /**
  * Attempt provider-based summarization. Returns the summary string on success,
@@ -888,6 +935,7 @@ export default function compactionSafeguardExtension(api: ExtensionAPI): void {
       let messagesToSummarize = preparation.messagesToSummarize;
       const qualityGuardEnabled = runtime?.qualityGuardEnabled ?? false;
       const qualityGuardMaxRetries = resolveQualityGuardMaxRetries(runtime?.qualityGuardMaxRetries);
+      const qualityGateMode = resolveCompactionQualityGateMode();
 
       const maxHistoryShare = runtime?.maxHistoryShare ?? 0.5;
 
@@ -1066,7 +1114,8 @@ export default function compactionSafeguardExtension(api: ExtensionAPI): void {
         const canRegenerate =
           messagesToSummarize.length > 0 ||
           (preparation.isSplitTurn && turnPrefixMessages.length > 0);
-        if (!qualityGuardEnabled || !canRegenerate) {
+        const shouldAuditQuality = qualityGuardEnabled || qualityGateMode === "observe";
+        if (!shouldAuditQuality || !canRegenerate) {
           summary = summaryWithPreservedTurns;
           break;
         }
@@ -1075,9 +1124,21 @@ export default function compactionSafeguardExtension(api: ExtensionAPI): void {
           identifiers,
           latestAsk: latestUserAsk,
           identifierPolicy,
+          messageStats: {
+            messageCount: allMessages.length,
+          },
         });
         summary = summaryWithPreservedTurns;
-        if (quality.ok || attempt >= totalAttempts - 1) {
+        if (!quality.ok && qualityGateMode === "observe") {
+          emitObserveCompactionQualityDiagnostic({
+            reasons: quality.reasons,
+            messages: allMessages,
+            summary: summaryWithoutPreservedTurns,
+            latestAsk: latestUserAsk,
+            identifiers,
+          });
+        }
+        if (!qualityGuardEnabled || quality.ok || attempt >= totalAttempts - 1) {
           break;
         }
         const reasons = quality.reasons.join(", ");

@@ -202,6 +202,47 @@ describe("runEmbeddedPiAgent overflow compaction trigger routing", () => {
     expect(result.meta.error).toBeUndefined();
   });
 
+  it("enforce gate rejects empty overflow compaction summary instead of retrying", async () => {
+    const previousMode = process.env.OPENCLAW_COMPACTION_QUALITY_GATE_MODE;
+    process.env.OPENCLAW_COMPACTION_QUALITY_GATE_MODE = "enforce";
+    try {
+      const overflowError = makeOverflowError();
+      mockedRunEmbeddedAttempt
+        .mockResolvedValueOnce(
+          makeAttemptResult({
+            promptError: overflowError,
+            messagesSnapshot: [
+              {
+                role: "user",
+                content: "Keep the deployment checklist and run id ABC123.",
+              } as never,
+            ],
+          }),
+        )
+        .mockResolvedValueOnce(makeAttemptResult({ promptError: null }));
+      mockedCompactDirect.mockResolvedValueOnce(
+        makeCompactionSuccess({
+          summary: "No prior history.",
+          firstKeptEntryId: "entry-5",
+          tokensBefore: 150000,
+        }),
+      );
+
+      const result = await runEmbeddedPiAgent(overflowBaseRunParams);
+
+      expect(mockedCompactDirect).toHaveBeenCalledTimes(1);
+      expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(1);
+      expect(result.meta.error?.kind).toBe("compaction_failure");
+      expect(result.meta.error?.message).toContain("EMPTY_SUMMARY_FOR_NON_EMPTY_HISTORY");
+    } finally {
+      if (previousMode === undefined) {
+        delete process.env.OPENCLAW_COMPACTION_QUALITY_GATE_MODE;
+      } else {
+        process.env.OPENCLAW_COMPACTION_QUALITY_GATE_MODE = previousMode;
+      }
+    }
+  });
+
   it("does not reset compaction attempt budget after successful tool-result truncation", async () => {
     const overflowError = queueOverflowAttemptWithOversizedToolOutput(
       mockedRunEmbeddedAttempt,

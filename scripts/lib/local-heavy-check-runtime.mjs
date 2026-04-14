@@ -7,6 +7,9 @@ const GIB = 1024 ** 3;
 const DEFAULT_LOCAL_GO_GC = "30";
 const DEFAULT_LOCAL_GO_MEMORY_LIMIT = "3GiB";
 const DEFAULT_LOCAL_TSGO_BUILD_INFO_FILE = ".artifacts/tsgo-cache/root.tsbuildinfo";
+const DEFAULT_LOCAL_TSGO_TIMEOUT_MS = 5 * 60 * 1000;
+const DEFAULT_LOCAL_TSGO_PROGRESS_MS = 15 * 1000;
+const DEFAULT_LOCAL_TSGO_KILL_GRACE_MS = 10 * 1000;
 const DEFAULT_LOCK_TIMEOUT_MS = 10 * 60 * 1000;
 const DEFAULT_LOCK_POLL_MS = 500;
 const DEFAULT_LOCK_PROGRESS_MS = 15 * 1000;
@@ -29,6 +32,10 @@ export function applyLocalTsgoPolicy(args, env, hostResources) {
   const nextArgs = [...args];
   const defaultProjectRun = nextArgs.length === 0;
 
+  if (isTsgoMetadataCommand(nextArgs)) {
+    return { env: nextEnv, args: nextArgs };
+  }
+
   if (!hasFlag(nextArgs, "--declaration") && !nextArgs.includes("-d")) {
     insertBeforeSeparator(nextArgs, "--declaration", "false");
   }
@@ -46,7 +53,7 @@ export function applyLocalTsgoPolicy(args, env, hostResources) {
     );
   }
 
-  if (shouldThrottleLocalHeavyChecks(nextEnv, hostResources)) {
+  if (shouldThrottleLocalTsgoChecks(nextEnv, hostResources)) {
     insertBeforeSeparator(nextArgs, "--singleThreaded");
     insertBeforeSeparator(nextArgs, "--checkers", "1");
 
@@ -134,7 +141,11 @@ export function shouldAcquireLocalHeavyCheckLockForTsgo(args, env = process.env)
     return true;
   }
 
-  return !args.some(
+  return !isTsgoMetadataCommand(args);
+}
+
+export function isTsgoMetadataCommand(args) {
+  return args.some(
     (arg) =>
       arg === "--help" ||
       arg === "-h" ||
@@ -157,12 +168,74 @@ export function shouldThrottleLocalHeavyChecks(env, hostResources) {
   if (mode === "full") {
     return false;
   }
+  if (mode === "auto") {
+    return true;
+  }
 
   const resolvedHostResources = resolveHostResources(hostResources);
   return (
     resolvedHostResources.totalMemoryBytes < DEFAULT_FAST_LOCAL_CHECK_MIN_MEMORY_BYTES ||
     resolvedHostResources.logicalCpuCount < DEFAULT_FAST_LOCAL_CHECK_MIN_CPUS
   );
+}
+
+export function shouldThrottleLocalTsgoChecks(env, hostResources) {
+  if (!isLocalCheckEnabled(env)) {
+    return false;
+  }
+
+  const mode = readLocalCheckMode(env);
+  if (mode === "throttled") {
+    return true;
+  }
+  if (mode === "full") {
+    return false;
+  }
+
+  const resolvedHostResources = resolveHostResources(hostResources);
+  return (
+    resolvedHostResources.totalMemoryBytes < DEFAULT_FAST_LOCAL_CHECK_MIN_MEMORY_BYTES ||
+    resolvedHostResources.logicalCpuCount < DEFAULT_FAST_LOCAL_CHECK_MIN_CPUS
+  );
+}
+
+export function resolveTsgoRuntimePolicy(args, env = process.env) {
+  const heavyRun = shouldAcquireLocalHeavyCheckLockForTsgo(args, env);
+  return {
+    heavyRun,
+    mode: args.includes("--singleThreaded") || hasFlag(args, "--checkers") ? "throttled" : "full",
+    timeoutMs: readTsgoTimeoutMs(env, heavyRun),
+    progressMs: readTsgoProgressMs(env, heavyRun),
+    killGraceMs: readTsgoKillGraceMs(env),
+  };
+}
+
+export function readTsgoTimeoutMs(env, heavyRun = true) {
+  const raw = env.OPENCLAW_TSGO_TIMEOUT_MS?.trim();
+  if (raw === "0" || raw?.toLowerCase() === "off" || raw?.toLowerCase() === "false") {
+    return 0;
+  }
+  const parsed = Number.parseInt(raw ?? "", 10);
+  if (Number.isFinite(parsed) && parsed > 0) {
+    return parsed;
+  }
+  return isLocalCheckEnabled(env) && heavyRun ? DEFAULT_LOCAL_TSGO_TIMEOUT_MS : 0;
+}
+
+export function readTsgoProgressMs(env, heavyRun = true) {
+  const raw = env.OPENCLAW_TSGO_PROGRESS_MS?.trim();
+  if (raw === "0" || raw?.toLowerCase() === "off" || raw?.toLowerCase() === "false") {
+    return 0;
+  }
+  const parsed = Number.parseInt(raw ?? "", 10);
+  if (Number.isFinite(parsed) && parsed > 0) {
+    return parsed;
+  }
+  return heavyRun ? DEFAULT_LOCAL_TSGO_PROGRESS_MS : 0;
+}
+
+export function readTsgoKillGraceMs(env) {
+  return readPositiveInt(env.OPENCLAW_TSGO_KILL_GRACE_MS, DEFAULT_LOCAL_TSGO_KILL_GRACE_MS);
 }
 
 export function acquireLocalHeavyCheckLockSync(params) {
@@ -201,16 +274,26 @@ export function acquireLocalHeavyCheckLockSync(params) {
   for (;;) {
     try {
       fs.mkdirSync(lockDir);
-      writeOwnerFile(ownerPath, {
+      const owner = {
         pid: process.pid,
         tool: params.toolName,
         cwd: params.cwd,
         hostname: os.hostname(),
         createdAt: new Date().toISOString(),
-      });
-      return () => {
+        ...params.ownerDetails,
+      };
+      writeOwnerFile(ownerPath, owner);
+      const release = () => {
         fs.rmSync(lockDir, { recursive: true, force: true });
       };
+      release.updateOwner = (patch) => {
+        writeOwnerFile(ownerPath, {
+          ...owner,
+          ...patch,
+          updatedAt: new Date().toISOString(),
+        });
+      };
+      return release;
     } catch (error) {
       if (!isAlreadyExistsError(error)) {
         throw error;
@@ -306,9 +389,7 @@ function readLocalCheckMode(env) {
   if (raw === "full" || raw === "fast") {
     return "full";
   }
-  // Keep local heavy checks conservative by default. Developers can still opt
-  // into full-speed runs explicitly with OPENCLAW_LOCAL_CHECK_MODE=full.
-  return "throttled";
+  return "auto";
 }
 
 function resolveHostResources(hostResources) {

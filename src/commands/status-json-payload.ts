@@ -19,6 +19,7 @@ export function buildStatusJsonPayload(params: {
   usage?: unknown;
   lastHeartbeat?: unknown;
   pluginCompatibility?: Array<Record<string, unknown>> | null | undefined;
+  diagnostics?: Record<string, unknown>;
 }) {
   const channelInfo = resolveStatusUpdateChannelInfo({
     updateConfigChannel: params.surface.cfg.update?.channel ?? undefined,
@@ -37,6 +38,7 @@ export function buildStatusJsonPayload(params: {
     nodeService: params.surface.nodeService,
     agents: params.agents,
     secretDiagnostics: params.secretDiagnostics,
+    ...(params.diagnostics ? { diagnostics: params.diagnostics } : {}),
     ...(params.securityAudit ? { securityAudit: params.securityAudit } : {}),
     ...(params.pluginCompatibility
       ? {

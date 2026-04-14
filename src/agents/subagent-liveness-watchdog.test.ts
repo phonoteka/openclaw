@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   applySubagentLivenessWatchdogAction,
+  buildOpenClawSubagentSupervisorInputs,
   createEmptySubagentLivenessWatchdogState,
   planSubagentLivenessWatchdogActions,
 } from "./subagent-liveness-watchdog.js";
@@ -190,5 +191,39 @@ describe("subagent liveness watchdog", () => {
     });
 
     expect(actions).toEqual([]);
+  });
+
+  it("classifies spawnedBy session rows even when registry runs are empty", () => {
+    const inputs = buildOpenClawSubagentSupervisorInputs({
+      registryRuns: [],
+      sessions: {
+        "agent:main:subagent:diagnostic": {
+          sessionId: "sess-child",
+          updatedAt: NOW - 20 * 60_000,
+          startedAt: NOW - 20 * 60_000,
+          status: "running",
+          spawnedBy: "agent:main:main",
+        },
+      },
+    });
+
+    const actions = planSubagentLivenessWatchdogActions({
+      runs: inputs.runs,
+      annotationsByRunId: inputs.annotationsByRunId,
+      policy: { enabled: true },
+      now: NOW,
+    });
+
+    expect(actions).toMatchObject([
+      {
+        kind: "soft_prompt_child",
+        reason: "active_run_soft_timeout",
+        runId: "session:agent:main:subagent:diagnostic",
+        childSessionKey: "agent:main:subagent:diagnostic",
+        controllerSessionKey: "agent:main:main",
+        providerId: "session-store",
+        subjectId: "agent:main:subagent:diagnostic",
+      },
+    ]);
   });
 });

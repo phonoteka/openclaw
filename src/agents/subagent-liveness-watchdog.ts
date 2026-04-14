@@ -1,4 +1,5 @@
 import path from "node:path";
+import type { SessionEntry } from "../config/sessions.js";
 import { loadJsonFile, saveJsonFile } from "../infra/json-file.js";
 import { resolveSubagentRegistryPath } from "./subagent-registry.store.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
@@ -81,6 +82,11 @@ export type SubagentLivenessWatchdogAction = {
   label?: string;
   message?: string;
   ageMs: number;
+};
+
+export type OpenClawSubagentSupervisorInputs = {
+  runs: SubagentRunRecord[];
+  annotationsByRunId: Record<string, SubagentLivenessWatchdogRunAnnotation>;
 };
 
 export function resolveSubagentLivenessWatchdogPolicy(
@@ -257,6 +263,57 @@ export function planSubagentLivenessWatchdogActions(params: {
   return actions;
 }
 
+export function buildOpenClawSubagentSupervisorInputs(params: {
+  registryRuns?: SubagentRunRecord[];
+  sessions?: Record<string, Partial<SessionEntry> | undefined>;
+  annotationsByRunId?: Record<string, SubagentLivenessWatchdogRunAnnotation | undefined>;
+}): OpenClawSubagentSupervisorInputs {
+  const registryRuns = params.registryRuns ?? [];
+  const runs: SubagentRunRecord[] = [...registryRuns];
+  const annotationsByRunId: Record<string, SubagentLivenessWatchdogRunAnnotation> = {};
+  for (const [runId, annotation] of Object.entries(params.annotationsByRunId ?? {})) {
+    if (annotation) {
+      annotationsByRunId[runId] = annotation;
+    }
+  }
+
+  for (const [sessionKey, entry] of Object.entries(params.sessions ?? {})) {
+    if (!entry) {
+      continue;
+    }
+    const childSessionKey = sessionKey.trim();
+    const controllerSessionKey = resolveSpawnedSessionControllerKey(entry);
+    if (!childSessionKey || !controllerSessionKey) {
+      continue;
+    }
+    const runId = `session:${childSessionKey}`;
+    if (annotationsByRunId[runId]?.operationalState === "paused") {
+      continue;
+    }
+    runs.push(
+      buildSubagentRunFromSessionEntry({
+        runId,
+        childSessionKey,
+        controllerSessionKey,
+        entry,
+      }),
+    );
+    annotationsByRunId[runId] = {
+      ...annotationsByRunId[runId],
+      providerId: annotationsByRunId[runId]?.providerId ?? "session-store",
+      subjectId: annotationsByRunId[runId]?.subjectId ?? childSessionKey,
+      controllerSessionKey,
+      operationalState:
+        annotationsByRunId[runId]?.operationalState ?? resolveSessionOperationalState(entry),
+      requiresParentFollowup:
+        annotationsByRunId[runId]?.requiresParentFollowup ??
+        resolveSessionRequiresParentFollowup(entry),
+    };
+  }
+
+  return { runs, annotationsByRunId };
+}
+
 export function applySubagentLivenessWatchdogAction(
   state: SubagentLivenessWatchdogState,
   action: SubagentLivenessWatchdogAction,
@@ -309,6 +366,81 @@ function dedupeLatestRunsByChildSessionKey(runs: SubagentRunRecord[]): SubagentR
 
 function resolveRunCreatedAt(run: SubagentRunRecord): number {
   return Math.max(0, run.startedAt ?? run.sessionStartedAt ?? run.createdAt ?? 0);
+}
+
+function resolveSpawnedSessionControllerKey(entry: Partial<SessionEntry>): string | undefined {
+  const spawnedBy = typeof entry.spawnedBy === "string" ? entry.spawnedBy.trim() : "";
+  if (spawnedBy) {
+    return spawnedBy;
+  }
+  const parentSessionKey =
+    typeof entry.parentSessionKey === "string" ? entry.parentSessionKey.trim() : "";
+  if (parentSessionKey) {
+    return parentSessionKey;
+  }
+  return undefined;
+}
+
+function resolveSessionOperationalState(
+  entry: Partial<SessionEntry>,
+): SubagentLivenessWatchdogRunAnnotation["operationalState"] {
+  switch (entry.status) {
+    case "done":
+    case "failed":
+    case "killed":
+    case "timeout":
+      return "terminal";
+    case "running":
+      return "active";
+    default:
+      return typeof entry.endedAt === "number" ? "terminal" : "active";
+  }
+}
+
+function resolveSessionRequiresParentFollowup(entry: Partial<SessionEntry>): boolean {
+  return resolveSessionOperationalState(entry) === "terminal" && typeof entry.endedAt === "number";
+}
+
+function buildSubagentRunFromSessionEntry(params: {
+  runId: string;
+  childSessionKey: string;
+  controllerSessionKey: string;
+  entry: Partial<SessionEntry>;
+}): SubagentRunRecord {
+  const createdAt = Math.max(0, params.entry.startedAt ?? params.entry.updatedAt ?? 0);
+  const endedAt =
+    resolveSessionOperationalState(params.entry) === "terminal"
+      ? (params.entry.endedAt ?? params.entry.updatedAt)
+      : undefined;
+  return {
+    runId: params.runId,
+    childSessionKey: params.childSessionKey,
+    controllerSessionKey: params.controllerSessionKey,
+    requesterSessionKey: params.controllerSessionKey,
+    requesterDisplayKey: params.controllerSessionKey,
+    task: "session-level spawned subagent",
+    cleanup: "keep",
+    createdAt,
+    startedAt: params.entry.startedAt,
+    sessionStartedAt: params.entry.startedAt,
+    endedAt,
+    outcome: mapSessionStatusToOutcome(params.entry.status),
+  };
+}
+
+function mapSessionStatusToOutcome(status: SessionEntry["status"] | undefined) {
+  switch (status) {
+    case "done":
+      return { status: "ok" as const };
+    case "killed":
+      return { status: "error" as const, error: "session killed" };
+    case "timeout":
+      return { status: "timeout" as const, error: "session timeout" };
+    case "failed":
+      return { status: "error" as const, error: "session failed" };
+    default:
+      return undefined;
+  }
 }
 
 function isControllerNudgeEligible(

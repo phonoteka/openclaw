@@ -65,6 +65,7 @@ export type SubagentRunRecord = {
   frozenResultCapturedAt?: number;
   fallbackFrozenResultText?: string | null;
   fallbackFrozenResultCapturedAt?: number;
+  terminalDiagnosticEmittedAt?: number;
   endedHookEmittedAt?: number;
   completionAnnouncedAt?: number;
   attachmentsDir?: string;

@@ -21,7 +21,10 @@ import {
   type OpenClawConfig,
 } from "../config/config.js";
 import { resolveAgentIdFromSessionKey, type SessionEntry } from "../config/sessions.js";
-import { resolveSessionTranscriptFile } from "../config/sessions/transcript.js";
+import {
+  ensureSessionTranscriptHeader,
+  resolveSessionTranscriptFile,
+} from "../config/sessions/transcript.js";
 import {
   clearAgentRunContext,
   emitAgentEvent,
@@ -757,6 +760,7 @@ async function agentCommandInternal(
       sessionFile = resolvedSessionFile.sessionFile;
       sessionEntry = resolvedSessionFile.sessionEntry;
     }
+    await ensureSessionTranscriptHeader({ sessionFile, sessionId });
 
     const startedAt = Date.now();
     let lifecycleEnded = false;

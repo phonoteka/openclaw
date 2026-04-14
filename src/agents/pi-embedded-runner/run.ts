@@ -5,6 +5,7 @@ import { ensureContextEnginesInitialized } from "../../context-engine/init.js";
 import { resolveContextEngine } from "../../context-engine/registry.js";
 import { emitAgentPlanEvent } from "../../infra/agent-events.js";
 import { sleepWithAbort } from "../../infra/backoff.js";
+import { emitDiagnosticEvent } from "../../infra/diagnostic-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { enqueueCommandInLane } from "../../process/command-queue.js";
@@ -65,6 +66,7 @@ import {
   parseImageSizeError,
   pickFallbackThinkingLevel,
 } from "../pi-embedded-helpers.js";
+import { auditSummaryQuality } from "../pi-hooks/compaction-safeguard-quality.js";
 import { ensureRuntimePluginsLoaded } from "../runtime-plugins.js";
 import { derivePromptTokens, normalizeUsage, type UsageLike } from "../usage.js";
 import { redactRunIdentifier, resolveRunWorkspaceDir } from "../workspace-run.js";
@@ -108,6 +110,7 @@ import { buildEmbeddedRunPayloads } from "./run/payloads.js";
 import { handleRetryLimitExhaustion } from "./run/retry-limit.js";
 import { resolveEffectiveRuntimeModel, resolveHookModelSelection } from "./run/setup.js";
 import { mergeAttemptToolMediaPayloads } from "./run/tool-media-payloads.js";
+import type { EmbeddedRunAttemptResult } from "./run/types.js";
 import {
   sessionLikelyHasOversizedToolResults,
   truncateOversizedToolResultsInSession,
@@ -161,6 +164,30 @@ function backfillSessionKey(params: {
     );
     return undefined;
   }
+}
+
+function isCompactionQualityGateEnforced(): boolean {
+  return process.env.OPENCLAW_COMPACTION_QUALITY_GATE_MODE?.trim().toLowerCase() === "enforce";
+}
+
+function countToolResultMessages(messages: EmbeddedRunAttemptResult["messagesSnapshot"]): number {
+  return (messages ?? []).filter((message) => (message as { role?: unknown }).role === "toolResult")
+    .length;
+}
+
+function auditOverflowCompactionSummary(params: {
+  summary: string;
+  messages: EmbeddedRunAttemptResult["messagesSnapshot"];
+}) {
+  return auditSummaryQuality({
+    summary: params.summary,
+    identifiers: [],
+    latestAsk: null,
+    identifierPolicy: "off",
+    messageStats: {
+      messageCount: params.messages?.length ?? 0,
+    },
+  });
 }
 
 export async function runEmbeddedPiAgent(
@@ -949,6 +976,7 @@ export async function runEmbeddedPiAgent(
                 `error=${errorText.slice(0, 200)}`,
             );
             const isCompactionFailure = isCompactionFailureError(errorText);
+            let compactionQualityRejectedReason: string | undefined;
             const hadAttemptLevelCompaction = attemptCompactionCount > 0;
             // If this attempt already compacted (SDK auto-compaction), avoid immediately
             // running another explicit compaction for the same overflow trigger.
@@ -1052,6 +1080,40 @@ export async function runEmbeddedPiAgent(
               }
               await runOwnsCompactionAfterHook("overflow recovery", compactResult);
               if (compactResult.compacted) {
+                const compactedSummary = compactResult.result?.summary;
+                if (isCompactionQualityGateEnforced() && typeof compactedSummary === "string") {
+                  const quality = auditOverflowCompactionSummary({
+                    summary: compactedSummary,
+                    messages: attempt.messagesSnapshot,
+                  });
+                  if (!quality.ok) {
+                    const reasons = quality.reasons.join(", ");
+                    compactionQualityRejectedReason = `compaction quality gate rejected overflow retry: ${reasons}`;
+                    emitDiagnosticEvent({
+                      type: "compaction.quality",
+                      mode: "enforce",
+                      action: "reject",
+                      reasonCodes: quality.reasons,
+                      messageCount: attempt.messagesSnapshot?.length ?? 0,
+                      toolResultCount: countToolResultMessages(attempt.messagesSnapshot),
+                      toolCallCount: 0,
+                      summaryChars: compactedSummary.length,
+                      latestAskPresent: false,
+                      identifiersCount: 0,
+                    });
+                    log.warn(
+                      `[compaction-diag] decision diagId=${overflowDiagId} branch=reject_quality ` +
+                        `attempt=${overflowCompactionAttempts} reason=${reasons}`,
+                    );
+                    compactResult = {
+                      ok: false,
+                      compacted: false,
+                      reason: compactionQualityRejectedReason,
+                    };
+                  }
+                }
+              }
+              if (compactResult.compacted) {
                 if (preflightRecovery?.route === "compact_then_truncate") {
                   const truncResult = await truncateOversizedToolResultsInSession({
                     sessionFile: params.sessionFile,
@@ -1122,7 +1184,10 @@ export async function runEmbeddedPiAgent(
                   `attempt=${overflowCompactionAttempts} maxAttempts=${MAX_OVERFLOW_COMPACTION_ATTEMPTS}`,
               );
             }
-            const kind = isCompactionFailure ? "compaction_failure" : "context_overflow";
+            const kind =
+              isCompactionFailure || compactionQualityRejectedReason
+                ? "compaction_failure"
+                : "context_overflow";
             attempt.setTerminalLifecycleMeta?.({
               replayInvalid: resolveReplayInvalidForAttempt(),
               livenessState: "blocked",
@@ -1150,7 +1215,7 @@ export async function runEmbeddedPiAgent(
                 systemPromptReport: attempt.systemPromptReport,
                 replayInvalid: resolveReplayInvalidForAttempt(),
                 livenessState: "blocked",
-                error: { kind, message: errorText },
+                error: { kind, message: compactionQualityRejectedReason ?? errorText },
               },
             };
           }

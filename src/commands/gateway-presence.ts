@@ -5,6 +5,11 @@ export type GatewaySelfPresence = {
   ip?: string;
   version?: string;
   platform?: string;
+  sourceRoot?: string;
+  gitCommit?: string;
+  gitDirty?: string;
+  buildTimestamp?: string;
+  startedAt?: string;
 };
 
 export function pickGatewaySelfPresence(presence: unknown): GatewaySelfPresence | null {
@@ -25,5 +30,10 @@ export function pickGatewaySelfPresence(presence: unknown): GatewaySelfPresence 
     ip: readStringValue(self.ip),
     version: readStringValue(self.version),
     platform: readStringValue(self.platform),
+    sourceRoot: readStringValue(self.sourceRoot),
+    gitCommit: readStringValue(self.gitCommit),
+    gitDirty: readStringValue(self.gitDirty),
+    buildTimestamp: readStringValue(self.buildTimestamp),
+    startedAt: readStringValue(self.startedAt),
   };
 }

@@ -1,6 +1,10 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import type { AgentMessage } from "@mariozechner/pi-agent-core";
 import { SessionManager } from "@mariozechner/pi-coding-agent";
 import { describe, expect, it } from "vitest";
+import { onDiagnosticEvent, resetDiagnosticEventsForTest } from "../infra/diagnostic-events.js";
 import { installSessionToolResultGuard } from "./session-tool-result-guard.js";
 import { castAgentMessage } from "./test-helpers/agent-message-fixtures.js";
 
@@ -373,6 +377,63 @@ describe("installSessionToolResultGuard", () => {
     const text = getToolResultText(getPersistedMessages(sm));
     expect(text.length).toBeLessThan(500_000);
     expect(text).toContain("truncated");
+  });
+
+  it("shadow-writes large tool results behind flag without changing persisted transcript", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-tool-output-shadow-"));
+    const previousFlag = process.env.OPENCLAW_TOOL_OUTPUT_ARTIFACT_SHADOW;
+    process.env.OPENCLAW_TOOL_OUTPUT_ARTIFACT_SHADOW = "1";
+    resetDiagnosticEventsForTest();
+    const events: Array<Record<string, unknown>> = [];
+    const stop = onDiagnosticEvent((event) => {
+      events.push(event as unknown as Record<string, unknown>);
+    });
+
+    try {
+      const sm = SessionManager.inMemory();
+      (sm as unknown as { getSessionDir: () => string }).getSessionDir = () => tmp;
+      installSessionToolResultGuard(sm);
+
+      const originalText = `shadow artifact source\n${"x".repeat(80_000)}`;
+      appendToolResultText(sm, originalText);
+
+      const persistedText = getToolResultText(getPersistedMessages(sm));
+      expect(persistedText.length).toBeLessThan(originalText.length);
+      expect(persistedText).toContain("truncated");
+
+      const shadowEvent = events.find((event) => event.type === "tool.output.artifact_shadow");
+      expect(shadowEvent).toBeDefined();
+      expect(shadowEvent).toMatchObject({
+        kind: "text",
+        sizeBytes: Buffer.byteLength(originalText, "utf8"),
+        toolCallId: "call_1",
+        toolName: "read",
+      });
+      expect(String(shadowEvent?.digest)).toMatch(/^sha256:[a-f0-9]{64}$/);
+      expect(String(shadowEvent?.preview)).toContain("shadow artifact source");
+
+      const artifactPath = String(shadowEvent?.artifactPath);
+      const manifestPath = String(shadowEvent?.manifestPath);
+      expect(fs.readFileSync(artifactPath, "utf8")).toBe(originalText);
+      const manifestLine = fs.readFileSync(manifestPath, "utf8").trim();
+      expect(JSON.parse(manifestLine)).toMatchObject({
+        digest: shadowEvent?.digest,
+        path: artifactPath,
+        producer: {
+          toolCallId: "call_1",
+          toolName: "read",
+          isSynthetic: false,
+        },
+      });
+    } finally {
+      stop();
+      resetDiagnosticEventsForTest();
+      if (previousFlag === undefined) {
+        delete process.env.OPENCLAW_TOOL_OUTPUT_ARTIFACT_SHADOW;
+      } else {
+        process.env.OPENCLAW_TOOL_OUTPUT_ARTIFACT_SHADOW = previousFlag;
+      }
+    }
   });
 
   it("does not truncate tool results under the limit", () => {

@@ -483,6 +483,12 @@ async function sendSubagentAnnounceDirectly(params: {
           params: {
             sessionKey: canonicalRequesterSessionKey,
             message: params.triggerMessage,
+            ...(params.expectsCompletionMessage
+              ? {
+                  bootstrapContextMode: "lightweight" as const,
+                  bootstrapContextRunKind: "default" as const,
+                }
+              : {}),
             deliver: deliveryTarget.deliver,
             bestEffortDeliver: params.bestEffortDeliver,
             internalEvents: params.internalEvents,
@@ -510,7 +516,7 @@ async function sendSubagentAnnounceDirectly(params: {
             },
             idempotencyKey: params.directIdempotencyKey,
           },
-          expectFinal: true,
+          expectFinal: !params.expectsCompletionMessage,
           timeoutMs: announceTimeoutMs,
         }),
     });

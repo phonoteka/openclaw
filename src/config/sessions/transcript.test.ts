@@ -6,6 +6,7 @@ import { useTempSessionsFixture } from "./test-helpers.js";
 import {
   appendAssistantMessageToSessionTranscript,
   appendExactAssistantMessageToSessionTranscript,
+  ensureSessionTranscriptHeader,
 } from "./transcript.js";
 
 describe("appendAssistantMessageToSessionTranscript", () => {
@@ -57,6 +58,21 @@ describe("appendAssistantMessageToSessionTranscript", () => {
       expect(messageLine.message.content[0].type).toBe("text");
       expect(messageLine.message.content[0].text).toBe("Hello from delivery mirror!");
     }
+  });
+
+  it("repairs a missing transcript header for an existing session entry", async () => {
+    writeTranscriptStore();
+    const sessionFile = resolveSessionTranscriptPathInDir(sessionId, fixture.sessionsDir());
+    expect(fs.existsSync(sessionFile)).toBe(false);
+
+    await ensureSessionTranscriptHeader({ sessionFile, sessionId });
+
+    expect(fs.existsSync(sessionFile)).toBe(true);
+    const lines = fs.readFileSync(sessionFile, "utf-8").trim().split("\n");
+    expect(lines).toHaveLength(1);
+    const header = JSON.parse(lines[0]);
+    expect(header.type).toBe("session");
+    expect(header.id).toBe(sessionId);
   });
 
   it("emits transcript update events for delivery mirrors", async () => {
