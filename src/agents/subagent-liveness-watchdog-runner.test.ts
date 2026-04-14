@@ -1,0 +1,80 @@
+import { describe, expect, it, vi } from "vitest";
+import { runSubagentLivenessWatchdogOnce } from "./subagent-liveness-watchdog-runner.js";
+import { createEmptySubagentLivenessWatchdogState } from "./subagent-liveness-watchdog.js";
+import type { SubagentRunRecord } from "./subagent-registry.types.js";
+
+const NOW = Date.parse("2026-04-14T10:00:00.000Z");
+
+function makeRun(overrides: Partial<SubagentRunRecord> = {}): SubagentRunRecord {
+  return {
+    runId: "run-1",
+    childSessionKey: "agent:worker:subagent:child-1",
+    requesterSessionKey: "agent:main:telegram:topic:1",
+    controllerSessionKey: "agent:main:telegram:topic:1",
+    requesterDisplayKey: "topic:1",
+    task: "do useful work",
+    cleanup: "keep",
+    createdAt: NOW - 16 * 60_000,
+    ...overrides,
+  };
+}
+
+describe("subagent liveness watchdog runner", () => {
+  it("executes stale-run soft prompts and persists watchdog state", async () => {
+    const sendSession = vi.fn(async () => {});
+    const saveState = vi.fn();
+
+    const result = await runSubagentLivenessWatchdogOnce({
+      cfg: { agents: { defaults: { subagents: { watchdog: { enabled: true } } } } },
+      deps: {
+        now: () => NOW,
+        loadRuns: () => [makeRun()],
+        loadState: createEmptySubagentLivenessWatchdogState,
+        saveState,
+        sendSession,
+      },
+    });
+
+    expect(result.executed).toHaveLength(1);
+    expect(sendSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionKey: "agent:worker:subagent:child-1",
+        message: expect.stringContaining("Watchdog fail-fast"),
+      }),
+    );
+    expect(saveState).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runs: {
+          "run-1": expect.objectContaining({
+            softPromptedAt: NOW,
+            lastActionKind: "soft_prompt_child",
+          }),
+        },
+      }),
+    );
+  });
+
+  it("uses subagent-control abort dependency for hard abort actions", async () => {
+    const abortSubagent = vi.fn(async () => {});
+    const state = createEmptySubagentLivenessWatchdogState();
+    state.runs["run-1"] = { softPromptedAt: NOW - 16 * 60_000 };
+
+    const result = await runSubagentLivenessWatchdogOnce({
+      cfg: { agents: { defaults: { subagents: { watchdog: { enabled: true } } } } },
+      deps: {
+        now: () => NOW,
+        loadRuns: () => [makeRun({ createdAt: NOW - 40 * 60_000 })],
+        loadState: () => state,
+        saveState: vi.fn(),
+        abortSubagent,
+      },
+    });
+
+    expect(result.executed).toMatchObject([{ kind: "hard_abort_child" }]);
+    expect(abortSubagent).toHaveBeenCalledWith({
+      cfg: { agents: { defaults: { subagents: { watchdog: { enabled: true } } } } },
+      sessionKey: "agent:worker:subagent:child-1",
+    });
+    expect(result.state.runs["run-1"]?.abortCycles).toBe(1);
+  });
+});

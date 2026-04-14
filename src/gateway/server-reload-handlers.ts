@@ -1,4 +1,5 @@
 import { getActiveEmbeddedRunCount } from "../agents/pi-embedded-runner/runs.js";
+import type { SubagentLivenessWatchdogService } from "../agents/subagent-liveness-watchdog-runner.js";
 import { getTotalPendingReplies } from "../auto-reply/reply/dispatcher-registry.js";
 import type { CliDeps } from "../cli/deps.types.js";
 import { resolveAgentMaxConcurrent, resolveSubagentMaxConcurrent } from "../config/agent-limits.js";
@@ -46,6 +47,7 @@ type GatewayHotReloadState = {
   hooksConfig: ReturnType<typeof resolveHooksConfig>;
   hookClientIpConfig: HookClientIpConfig;
   heartbeatRunner: HeartbeatRunner;
+  subagentLivenessWatchdog: SubagentLivenessWatchdogService;
   cronState: GatewayCronState;
   channelHealthMonitor: ChannelHealthMonitor | null;
 };
@@ -84,6 +86,7 @@ export function createGatewayReloadHandlers(params: {
     if (plan.restartHeartbeat) {
       nextState.heartbeatRunner.updateConfig(nextConfig);
     }
+    nextState.subagentLivenessWatchdog.updateConfig(nextConfig);
 
     resetDirectoryCache();
 

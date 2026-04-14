@@ -1,0 +1,239 @@
+import crypto from "node:crypto";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { callGateway } from "../gateway/call.js";
+import { formatErrorMessage } from "../infra/errors.js";
+import { killSubagentRunAdmin } from "./subagent-control.js";
+import {
+  applySubagentLivenessWatchdogAction,
+  createEmptySubagentLivenessWatchdogState,
+  loadSubagentLivenessWatchdogStateFromDisk,
+  planSubagentLivenessWatchdogActions,
+  saveSubagentLivenessWatchdogStateToDisk,
+  type SubagentLivenessWatchdogAction,
+  type SubagentLivenessWatchdogPolicy,
+  type SubagentLivenessWatchdogRunAnnotation,
+  type SubagentLivenessWatchdogState,
+} from "./subagent-liveness-watchdog.js";
+import { loadSubagentRegistryFromDisk } from "./subagent-registry.store.js";
+import type { SubagentRunRecord } from "./subagent-registry.types.js";
+
+export type SubagentLivenessWatchdogRunnerDeps = {
+  loadRuns?: () => SubagentRunRecord[];
+  loadState?: () => SubagentLivenessWatchdogState;
+  saveState?: (state: SubagentLivenessWatchdogState) => void;
+  sendSession?: (params: {
+    sessionKey: string;
+    message: string;
+    idempotencyKey: string;
+  }) => Promise<void>;
+  abortSubagent?: (params: { cfg: OpenClawConfig; sessionKey: string }) => Promise<void>;
+  now?: () => number;
+};
+
+export type SubagentLivenessWatchdogRunResult = {
+  planned: SubagentLivenessWatchdogAction[];
+  executed: SubagentLivenessWatchdogAction[];
+  errors: Array<{ action: SubagentLivenessWatchdogAction; error: string }>;
+  state: SubagentLivenessWatchdogState;
+};
+
+export type SubagentLivenessWatchdogService = {
+  stop: () => void;
+  updateConfig: (cfg: OpenClawConfig) => void;
+};
+
+export function startSubagentLivenessWatchdogService(params: {
+  cfg: OpenClawConfig;
+  intervalMs?: number;
+  log?: { info?: (message: string) => void; warn?: (message: string) => void };
+  deps?: SubagentLivenessWatchdogRunnerDeps;
+}): SubagentLivenessWatchdogService {
+  let cfg = params.cfg;
+  let stopped = false;
+  let running = false;
+  const intervalMs = Math.max(1_000, Math.floor(params.intervalMs ?? 60_000));
+  const runOnce = () => {
+    if (stopped || running) {
+      return;
+    }
+    running = true;
+    void runSubagentLivenessWatchdogOnce({
+      cfg,
+      deps: params.deps,
+    })
+      .then((result) => {
+        if (result.executed.length > 0 || result.errors.length > 0) {
+          params.log?.info?.(
+            `subagent liveness watchdog planned=${result.planned.length} executed=${result.executed.length} errors=${result.errors.length}`,
+          );
+        }
+      })
+      .catch((error) => {
+        params.log?.warn?.(`subagent liveness watchdog failed: ${formatErrorMessage(error)}`);
+      })
+      .finally(() => {
+        running = false;
+      });
+  };
+
+  const timer = setInterval(runOnce, intervalMs);
+  timer.unref?.();
+  runOnce();
+
+  return {
+    stop: () => {
+      stopped = true;
+      clearInterval(timer);
+    },
+    updateConfig: (nextCfg) => {
+      cfg = nextCfg;
+    },
+  };
+}
+
+export async function runSubagentLivenessWatchdogOnce(params: {
+  cfg: OpenClawConfig;
+  policy?: SubagentLivenessWatchdogPolicy;
+  annotationsByRunId?: Record<string, SubagentLivenessWatchdogRunAnnotation | undefined>;
+  deps?: SubagentLivenessWatchdogRunnerDeps;
+}): Promise<SubagentLivenessWatchdogRunResult> {
+  const deps = params.deps ?? {};
+  const now = deps.now?.() ?? Date.now();
+  const runs = deps.loadRuns?.() ?? Array.from(loadSubagentRegistryFromDisk().values());
+  let state = deps.loadState?.() ?? loadSubagentLivenessWatchdogStateFromDisk();
+  const planned = planSubagentLivenessWatchdogActions({
+    runs,
+    state,
+    policy: params.policy ?? params.cfg.agents?.defaults?.subagents?.watchdog,
+    annotationsByRunId: params.annotationsByRunId,
+    now,
+  });
+
+  const executed: SubagentLivenessWatchdogAction[] = [];
+  const errors: Array<{ action: SubagentLivenessWatchdogAction; error: string }> = [];
+  for (const action of planned) {
+    try {
+      await executeSubagentLivenessWatchdogAction({
+        cfg: params.cfg,
+        action,
+        deps,
+      });
+      state = applySubagentLivenessWatchdogAction(state, action, now);
+      executed.push(action);
+    } catch (error) {
+      errors.push({ action, error: formatErrorMessage(error) });
+    }
+  }
+
+  if (executed.length > 0 || state.lastInspectAt !== now) {
+    state = {
+      version: state.version ?? createEmptySubagentLivenessWatchdogState().version,
+      runs: state.runs ?? {},
+      lastInspectAt: now,
+    };
+    (deps.saveState ?? saveSubagentLivenessWatchdogStateToDisk)(state);
+  }
+
+  return { planned, executed, errors, state };
+}
+
+async function executeSubagentLivenessWatchdogAction(params: {
+  cfg: OpenClawConfig;
+  action: SubagentLivenessWatchdogAction;
+  deps: SubagentLivenessWatchdogRunnerDeps;
+}) {
+  const action = params.action;
+  if (action.kind === "record_orphan") {
+    return;
+  }
+
+  if (action.kind === "hard_abort_child") {
+    await (params.deps.abortSubagent ?? defaultAbortSubagent)({
+      cfg: params.cfg,
+      sessionKey: action.childSessionKey,
+    });
+    if (action.controllerSessionKey && action.message) {
+      await sendWatchdogMessage({
+        deps: params.deps,
+        sessionKey: action.controllerSessionKey,
+        message: action.message,
+        idempotencyKey: buildActionIdempotencyKey(action, "after-abort"),
+      });
+    }
+    return;
+  }
+
+  const sessionKey =
+    action.kind === "soft_prompt_child" ? action.childSessionKey : action.controllerSessionKey;
+  if (!sessionKey) {
+    return;
+  }
+  await sendWatchdogMessage({
+    deps: params.deps,
+    sessionKey,
+    message: action.message ?? buildDefaultWatchdogMessage(action),
+    idempotencyKey: buildActionIdempotencyKey(action),
+  });
+}
+
+async function sendWatchdogMessage(params: {
+  deps: SubagentLivenessWatchdogRunnerDeps;
+  sessionKey: string;
+  message: string;
+  idempotencyKey: string;
+}) {
+  await (params.deps.sendSession ?? defaultSendSession)({
+    sessionKey: params.sessionKey,
+    message: params.message,
+    idempotencyKey: params.idempotencyKey,
+  });
+}
+
+async function defaultSendSession(params: {
+  sessionKey: string;
+  message: string;
+  idempotencyKey: string;
+}) {
+  await callGateway({
+    method: "sessions.send",
+    params: {
+      key: params.sessionKey,
+      message: params.message,
+      timeoutMs: 0,
+      idempotencyKey: params.idempotencyKey,
+    },
+    expectFinal: false,
+  });
+}
+
+async function defaultAbortSubagent(params: { cfg: OpenClawConfig; sessionKey: string }) {
+  await killSubagentRunAdmin(params);
+}
+
+function buildActionIdempotencyKey(
+  action: SubagentLivenessWatchdogAction,
+  suffix: string = action.kind,
+): string {
+  const stable = [
+    "subagent-liveness-watchdog",
+    action.kind,
+    action.reason,
+    action.providerId ?? "core",
+    action.subjectId ?? action.runId,
+    suffix,
+  ].join(":");
+  return crypto.createHash("sha256").update(stable).digest("hex");
+}
+
+function buildDefaultWatchdogMessage(action: SubagentLivenessWatchdogAction): string {
+  if (action.kind === "soft_prompt_child") {
+    return [
+      "Watchdog fail-fast: this subagent run appears stale.",
+      "Stop extending the run. In this turn either finalize or post a concise work-so-far report with blocker and next recovery step.",
+    ].join(" ");
+  }
+  if (action.kind === "escalate_controller") {
+    return `Subagent watchdog escalation: abort cap reached for ${action.childSessionKey}; reconcile or recover this run.`;
+  }
+  return `Subagent watchdog nudge: ${action.childSessionKey} needs parent follow-up.`;
+}

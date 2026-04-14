@@ -1,3 +1,4 @@
+import type { SubagentLivenessWatchdogService } from "../agents/subagent-liveness-watchdog-runner.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HeartbeatRunner } from "../infra/heartbeat-runner.js";
 import type { ChannelHealthMonitor } from "./channel-health-monitor.js";
@@ -13,6 +14,7 @@ export type GatewayServerMutableState = {
   dedupeCleanup: ReturnType<typeof setInterval>;
   mediaCleanup: ReturnType<typeof setInterval> | null;
   heartbeatRunner: HeartbeatRunner;
+  subagentLivenessWatchdog: SubagentLivenessWatchdogService;
   stopGatewayUpdateCheck: () => void;
   tailscaleCleanup: (() => Promise<void>) | null;
   skillsRefreshTimer: ReturnType<typeof setTimeout> | null;
@@ -44,6 +46,10 @@ export function createGatewayServerMutableState(): GatewayServerMutableState {
       stop: () => {},
       updateConfig: (_cfg: OpenClawConfig) => {},
     } satisfies HeartbeatRunner,
+    subagentLivenessWatchdog: {
+      stop: () => {},
+      updateConfig: (_cfg: OpenClawConfig) => {},
+    } satisfies SubagentLivenessWatchdogService,
     stopGatewayUpdateCheck: () => {},
     tailscaleCleanup: null as (() => Promise<void>) | null,
     skillsRefreshTimer: null as ReturnType<typeof setTimeout> | null,

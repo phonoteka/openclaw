@@ -1,3 +1,7 @@
+import {
+  startSubagentLivenessWatchdogService,
+  type SubagentLivenessWatchdogService,
+} from "../agents/subagent-liveness-watchdog-runner.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { startHeartbeatRunner, type HeartbeatRunner } from "../infra/heartbeat-runner.js";
 import type { ChannelHealthMonitor } from "./channel-health-monitor.js";
@@ -18,6 +22,13 @@ export type GatewayChannelManager = Parameters<
 >[0]["channelManager"];
 
 function createNoopHeartbeatRunner(): HeartbeatRunner {
+  return {
+    stop: () => {},
+    updateConfig: (_cfg: OpenClawConfig) => {},
+  };
+}
+
+function createNoopSubagentLivenessWatchdog(): SubagentLivenessWatchdogService {
   return {
     stop: () => {},
     updateConfig: (_cfg: OpenClawConfig) => {},
@@ -74,6 +85,7 @@ export function startGatewayRuntimeServices(params: {
   log: GatewayRuntimeServiceLogger;
 }): {
   heartbeatRunner: HeartbeatRunner;
+  subagentLivenessWatchdog: SubagentLivenessWatchdogService;
   channelHealthMonitor: ChannelHealthMonitor | null;
   stopModelPricingRefresh: () => void;
 } {
@@ -85,6 +97,7 @@ export function startGatewayRuntimeServices(params: {
 
   return {
     heartbeatRunner: createNoopHeartbeatRunner(),
+    subagentLivenessWatchdog: createNoopSubagentLivenessWatchdog(),
     channelHealthMonitor,
     stopModelPricingRefresh:
       !params.minimalTestGateway && process.env.VITEST !== "1"
@@ -103,11 +116,21 @@ export function activateGatewayScheduledServices(params: {
   cron: { start: () => Promise<void> };
   logCron: { error: (message: string) => void };
   log: GatewayRuntimeServiceLogger;
-}): { heartbeatRunner: HeartbeatRunner } {
+}): {
+  heartbeatRunner: HeartbeatRunner;
+  subagentLivenessWatchdog: SubagentLivenessWatchdogService;
+} {
   if (params.minimalTestGateway) {
-    return { heartbeatRunner: createNoopHeartbeatRunner() };
+    return {
+      heartbeatRunner: createNoopHeartbeatRunner(),
+      subagentLivenessWatchdog: createNoopSubagentLivenessWatchdog(),
+    };
   }
   const heartbeatRunner = startHeartbeatRunner({ cfg: params.cfgAtStart });
+  const subagentLivenessWatchdog = startSubagentLivenessWatchdogService({
+    cfg: params.cfgAtStart,
+    log: params.log.child("subagent-liveness-watchdog"),
+  });
   startGatewayCronWithLogging({
     cron: params.cron,
     logCron: params.logCron,
@@ -116,5 +139,5 @@ export function activateGatewayScheduledServices(params: {
     cfg: params.cfgAtStart,
     log: params.log,
   });
-  return { heartbeatRunner };
+  return { heartbeatRunner, subagentLivenessWatchdog };
 }

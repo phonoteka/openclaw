@@ -360,6 +360,21 @@ export type AgentDefaultsConfig = {
     thinking?: string;
     /** Default run timeout in seconds for spawned sub-agents (0 = no timeout). */
     runTimeoutSeconds?: number;
+    /** Generic liveness watchdog for spawned sub-agent runs. Proof-loop may add annotations, but this policy is not proof-loop-specific. */
+    watchdog?: {
+      /** Enable generic sub-agent liveness decisions. Default: false. */
+      enabled?: boolean;
+      /** Active run age before a soft child prompt is due. Default: 900. */
+      softTimeoutSeconds?: number;
+      /** Grace period after soft prompt before hard abort is due. Default: 900. */
+      hardAbortGraceSeconds?: number;
+      /** Active annotated orphan age before orphan reporting is due. Default: 3600. */
+      orphanTimeoutSeconds?: number;
+      /** Max hard abort cycles per run before controller escalation. Default: 2. */
+      maxAbortCyclesPerRun?: number;
+      /** Cooldown for repeated controller nudges/escalations on the same run. Default: 10800. */
+      controllerNudgeCooldownSeconds?: number;
+    };
     /** Gateway timeout in ms for sub-agent announce delivery calls (default: 90000). */
     announceTimeoutMs?: number;
     /** Short timeout in ms for completion-message direct delivery probes (default: 5000). */

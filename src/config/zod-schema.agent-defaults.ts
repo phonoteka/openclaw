@@ -233,6 +233,17 @@ export const AgentDefaultsSchema = z
         model: AgentModelSchema.optional(),
         thinking: z.string().optional(),
         runTimeoutSeconds: z.number().int().min(0).optional(),
+        watchdog: z
+          .object({
+            enabled: z.boolean().optional(),
+            softTimeoutSeconds: z.number().int().min(0).optional(),
+            hardAbortGraceSeconds: z.number().int().min(0).optional(),
+            orphanTimeoutSeconds: z.number().int().min(0).optional(),
+            maxAbortCyclesPerRun: z.number().int().min(0).optional(),
+            controllerNudgeCooldownSeconds: z.number().int().min(0).optional(),
+          })
+          .strict()
+          .optional(),
         announceTimeoutMs: z.number().int().positive().optional(),
         completionProbeTimeoutMs: z.number().int().positive().optional(),
         requireAgentId: z.boolean().optional(),

@@ -23,6 +23,24 @@ describe("agent defaults schema", () => {
     expect(result.subagents?.completionProbeTimeoutMs).toBe(3_000);
   });
 
+  it("accepts generic subagent watchdog policy", () => {
+    const result = AgentDefaultsSchema.parse({
+      subagents: {
+        watchdog: {
+          enabled: true,
+          softTimeoutSeconds: 900,
+          hardAbortGraceSeconds: 900,
+          orphanTimeoutSeconds: 3600,
+          maxAbortCyclesPerRun: 2,
+          controllerNudgeCooldownSeconds: 10800,
+        },
+      },
+    })!;
+
+    expect(result.subagents?.watchdog?.enabled).toBe(true);
+    expect(result.subagents?.watchdog?.maxAbortCyclesPerRun).toBe(2);
+  });
+
   it("accepts videoGenerationModel", () => {
     expect(() =>
       AgentDefaultsSchema.parse({

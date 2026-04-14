@@ -521,6 +521,7 @@ export async function startGatewayServer(
       pluginServices: runtimeState.pluginServices,
       cron: runtimeState.cronState.cron,
       heartbeatRunner: runtimeState.heartbeatRunner,
+      subagentLivenessWatchdog: runtimeState.subagentLivenessWatchdog,
       updateCheckStop: runtimeState.stopGatewayUpdateCheck,
       stopTaskRegistryMaintenance,
       nodePresenceTimers,
@@ -768,6 +769,7 @@ export async function startGatewayServer(
       log,
     });
     runtimeState.heartbeatRunner = activated.heartbeatRunner;
+    runtimeState.subagentLivenessWatchdog = activated.subagentLivenessWatchdog;
 
     runtimeState.configReloader = startManagedGatewayConfigReloader({
       minimalTestGateway,
@@ -782,6 +784,7 @@ export async function startGatewayServer(
         hooksConfig: runtimeState.hooksConfig,
         hookClientIpConfig: runtimeState.hookClientIpConfig,
         heartbeatRunner: runtimeState.heartbeatRunner,
+        subagentLivenessWatchdog: runtimeState.subagentLivenessWatchdog,
         cronState: runtimeState.cronState,
         channelHealthMonitor: runtimeState.channelHealthMonitor,
       }),
@@ -789,6 +792,7 @@ export async function startGatewayServer(
         runtimeState.hooksConfig = nextState.hooksConfig;
         runtimeState.hookClientIpConfig = nextState.hookClientIpConfig;
         runtimeState.heartbeatRunner = nextState.heartbeatRunner;
+        runtimeState.subagentLivenessWatchdog = nextState.subagentLivenessWatchdog;
         runtimeState.cronState = nextState.cronState;
         deps.cron = runtimeState.cronState.cron;
         runtimeState.channelHealthMonitor = nextState.channelHealthMonitor;
@@ -820,6 +824,7 @@ export async function startGatewayServer(
     pluginServices: runtimeState.pluginServices,
     cron: runtimeState.cronState.cron,
     heartbeatRunner: runtimeState.heartbeatRunner,
+    subagentLivenessWatchdog: runtimeState.subagentLivenessWatchdog,
     updateCheckStop: runtimeState.stopGatewayUpdateCheck,
     stopTaskRegistryMaintenance,
     nodePresenceTimers,
