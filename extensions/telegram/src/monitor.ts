@@ -85,7 +85,8 @@ async function loadTelegramMonitorWebhookRuntime() {
 }
 
 export async function monitorTelegramProvider(opts: MonitorTelegramOpts = {}) {
-  const log = opts.runtime?.error ?? console.error;
+  const log = opts.runtime?.log ?? console.log;
+  const errorLog = opts.runtime?.error ?? console.error;
   let pollingSession: TelegramPollingSessionInstance | undefined;
 
   const unregisterHandler = registerUnhandledRejectionHandler((err) => {
@@ -102,8 +103,8 @@ export async function monitorTelegramProvider(opts: MonitorTelegramOpts = {}) {
       pollingSession?.markTransportDirty();
       pollingSession?.abortActiveFetch();
       void activeRunner.stop().catch(() => {});
-      log("[telegram][diag] marking transport dirty after polling network failure");
-      log(
+      errorLog("[telegram][diag] marking transport dirty after polling network failure");
+      errorLog(
         `[telegram] Restarting polling after unhandled network error: ${formatErrorMessage(err)}`,
       );
       return true;
