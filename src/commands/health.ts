@@ -73,6 +73,7 @@ function mergeHealthAccountRuntime(
 export function mergeHealthRuntimeSnapshot(
   summary: HealthSummary,
   runtimeSnapshot: HealthRuntimeSnapshot | undefined,
+  opts?: { refreshedAt?: number },
 ): HealthSummary {
   if (!runtimeSnapshot) {
     return summary;
@@ -98,6 +99,9 @@ export function mergeHealthRuntimeSnapshot(
   }
   return {
     ...summary,
+    ...(typeof opts?.refreshedAt === "number"
+      ? { ts: Math.max(summary.ts, opts.refreshedAt) }
+      : {}),
     channels,
   };
 }

@@ -56,7 +56,7 @@ export function buildGatewaySnapshot(opts?: { includeSensitive?: boolean }): Sna
 
 export function getHealthCache(): HealthSummary | null {
   return healthCache
-    ? mergeHealthRuntimeSnapshot(healthCache, runtimeSnapshotResolver?.())
+    ? mergeHealthRuntimeSnapshot(healthCache, runtimeSnapshotResolver?.(), { refreshedAt: Date.now() })
     : healthCache;
 }
 

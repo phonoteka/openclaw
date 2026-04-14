@@ -457,6 +457,45 @@ describe("getHealthSnapshot", () => {
     });
   });
 
+  it("can mark cached health overlays with the live refresh timestamp", () => {
+    const cached = {
+      ok: true,
+      ts: 1,
+      durationMs: 1,
+      channels: {
+        telegram: {
+          accountId: "plastinka",
+          configured: true,
+          running: false,
+          lastStartAt: null,
+        },
+      },
+      channelOrder: ["telegram"],
+      channelLabels: { telegram: "Telegram" },
+      heartbeatSeconds: 0,
+      defaultAgentId: "main",
+      agents: [],
+      sessions: { path: "/tmp/sessions.json", count: 0, recent: [] },
+    } satisfies HealthSummary;
+
+    const next = mergeHealthRuntimeSnapshot(
+      cached,
+      {
+        channels: {
+          telegram: {
+            accountId: "plastinka",
+            running: true,
+            lastStartAt: 456,
+          },
+        },
+      },
+      { refreshedAt: 789 },
+    );
+
+    expect(next.ts).toBe(789);
+    expect(next.channels.telegram).toMatchObject({ running: true, lastStartAt: 456 });
+  });
+
   it("treats telegram.tokenFile as configured", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-health-"));
     const tokenFile = path.join(tmpDir, "telegram-token");
