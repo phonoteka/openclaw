@@ -21,6 +21,7 @@ import { isDiagnosticsEnabled } from "../infra/diagnostic-events.js";
 import { logAcceptedEnvOption } from "../infra/env.js";
 import { ensureOpenClawCliOnPath } from "../infra/path-env.js";
 import { setGatewaySigusr1RestartPolicy, setPreRestartDeferralCheck } from "../infra/restart.js";
+import { buildRuntimeDeployIdentity } from "../infra/runtime-deploy-identity.js";
 import { enqueueSystemEvent } from "../infra/system-events.js";
 import { startDiagnosticHeartbeat, stopDiagnosticHeartbeat } from "../logging/diagnostic.js";
 import { createSubsystemLogger, runtimeForLogger } from "../logging/subsystem.js";
@@ -399,6 +400,11 @@ export async function startGatewayServer(
     throw new Error(gatewayTls.error ?? "gateway tls: failed to enable");
   }
   const serverStartedAt = Date.now();
+  log.info("gateway deploy identity", {
+    deployIdentity: buildRuntimeDeployIdentity({
+      serviceStartedAt: new Date(serverStartedAt).toISOString(),
+    }),
+  });
   const channelManager = createChannelManager({
     loadConfig: () =>
       applyPluginAutoEnable({

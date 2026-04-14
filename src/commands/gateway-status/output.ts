@@ -16,6 +16,50 @@ export type GatewayStatusWarning = {
   targetIds?: string[];
 };
 
+export type GatewayDeployIdentityMarker = {
+  schemaVersion: "openclaw-runtime-deploy-identity.v1";
+  sourceRoot: string;
+  packageVersion: string;
+  gitCommit: string | null;
+  gitDirty: boolean | null;
+  sourceState: "clean" | "dirty" | "unknown";
+  buildTimestamp: string | null;
+  serviceStartedAt: string;
+};
+
+function parseGitDirtyFlag(value: string | undefined): boolean | null {
+  const normalized = value?.trim().toLowerCase();
+  if (!normalized) {
+    return null;
+  }
+  if (["1", "true", "yes", "dirty"].includes(normalized)) {
+    return true;
+  }
+  if (["0", "false", "no", "clean"].includes(normalized)) {
+    return false;
+  }
+  return null;
+}
+
+export function buildGatewayDeployIdentityFromSelf(
+  self: GatewayStatusProbedTarget["self"],
+): GatewayDeployIdentityMarker | null {
+  if (!self) {
+    return null;
+  }
+  const gitDirty = parseGitDirtyFlag(self.gitDirty);
+  return {
+    schemaVersion: "openclaw-runtime-deploy-identity.v1",
+    sourceRoot: self.sourceRoot ?? "unknown",
+    packageVersion: self.version ?? "unknown",
+    gitCommit: self.gitCommit ?? null,
+    gitDirty,
+    sourceState: gitDirty === true ? "dirty" : gitDirty === false ? "clean" : "unknown",
+    buildTimestamp: self.buildTimestamp ?? null,
+    serviceStartedAt: self.startedAt ?? "unknown",
+  };
+}
+
 export function pickPrimaryProbedTarget(probed: GatewayStatusProbedTarget[]) {
   const reachable = probed.filter((entry) => isProbeReachable(entry.probe));
   return (
@@ -127,6 +171,7 @@ export function writeGatewayStatusJson(params: {
         close: entry.probe.close,
       },
       self: entry.self,
+      deployIdentity: buildGatewayDeployIdentityFromSelf(entry.self),
       config: entry.configSummary,
       health: entry.probe.health,
       summary: entry.probe.status,
@@ -203,6 +248,19 @@ export function writeGatewayStatusText(params: {
       params.runtime.log(
         `  ${colorize(params.rich, theme.info, "Gateway")}: ${host}${ip}${platform}${version}`,
       );
+      const deployIdentity = buildGatewayDeployIdentityFromSelf(result.self);
+      if (deployIdentity) {
+        const dirty =
+          deployIdentity.gitDirty === null
+            ? "unknown"
+            : deployIdentity.gitDirty
+              ? "dirty"
+              : "clean";
+        const commit = deployIdentity.gitCommit ?? "unknown";
+        params.runtime.log(
+          `  ${colorize(params.rich, theme.info, "Deploy")}: ${deployIdentity.sourceRoot} · ${commit} · ${dirty} · started ${deployIdentity.serviceStartedAt}`,
+        );
+      }
     }
     if (result.configSummary) {
       const wideArea =

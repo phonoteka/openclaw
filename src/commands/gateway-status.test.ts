@@ -71,6 +71,11 @@ const mocks = vi.hoisted(() => {
               reason: "self",
               host: "local",
               ip: "127.0.0.1",
+              sourceRoot: "/repo/local-openclaw",
+              gitCommit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              gitDirty: "false",
+              buildTimestamp: "2026-04-14T09:59:00.000Z",
+              startedAt: "2026-04-14T10:00:00.000Z",
               text: "Gateway: local (127.0.0.1) · app test · mode gateway · reason self",
               ts: Date.now(),
             },
@@ -109,6 +114,11 @@ const mocks = vi.hoisted(() => {
             reason: "self",
             host: "remote",
             ip: "100.64.0.2",
+            sourceRoot: "/repo/remote-openclaw",
+            gitCommit: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            gitDirty: "true",
+            buildTimestamp: "2026-04-14T11:59:00.000Z",
+            startedAt: "2026-04-14T12:00:00.000Z",
             text: "Gateway: remote (100.64.0.2) · app test · mode gateway · reason self",
             ts: Date.now(),
           },
@@ -268,6 +278,31 @@ describe("gateway-status command", () => {
     expect(targets.length).toBeGreaterThanOrEqual(2);
     expect(targets[0]?.health).toBeTruthy();
     expect(targets[0]?.summary).toBeTruthy();
+  });
+
+  it("projects machine-readable gateway deploy identity in structured JSON", async () => {
+    const { runtime, runtimeLogs, runtimeErrors } = createRuntimeCapture();
+
+    await runGatewayStatus(runtime, { timeout: "1000", json: true });
+
+    expect(runtimeErrors).toHaveLength(0);
+    const parsed = JSON.parse(runtimeLogs.join("\n")) as {
+      targets?: Array<{
+        self?: { host?: string };
+        deployIdentity?: Record<string, unknown>;
+      }>;
+    };
+    const remote = parsed.targets?.find((target) => target.self?.host === "remote");
+    expect(remote?.deployIdentity).toEqual({
+      schemaVersion: "openclaw-runtime-deploy-identity.v1",
+      sourceRoot: "/repo/remote-openclaw",
+      packageVersion: "test",
+      gitCommit: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      gitDirty: true,
+      sourceState: "dirty",
+      buildTimestamp: "2026-04-14T11:59:00.000Z",
+      serviceStartedAt: "2026-04-14T12:00:00.000Z",
+    });
   });
 
   it("omits discovery wsUrl when only TXT hints are present", async () => {
