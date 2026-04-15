@@ -5,6 +5,7 @@ export type SessionStoreLockTask = {
   resolve: (value: unknown) => void;
   reject: (reason: unknown) => void;
   timeoutMs?: number;
+  deadlineAtMs?: number;
   staleMs: number;
 };
 

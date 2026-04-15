@@ -247,6 +247,45 @@ describe("spawnSubagentDirect seam flow", () => {
     }
   });
 
+  it("uses bounded setup RPC timeouts that tolerate session-store lock queue pressure", async () => {
+    const capturedCalls: Array<{ method?: string; timeoutMs?: number }> = [];
+
+    hoisted.callGatewayMock.mockImplementation(
+      async (request: { method?: string; timeoutMs?: number }) => {
+        capturedCalls.push({ method: request.method, timeoutMs: request.timeoutMs });
+        if (request.method === "agent") {
+          return { runId: "run-1" };
+        }
+        if (request.method?.startsWith("sessions.")) {
+          return { ok: true };
+        }
+        return {};
+      },
+    );
+    installSessionStoreCaptureMock(hoisted.updateSessionStoreMock);
+
+    const result = await spawnSubagentDirect(
+      {
+        task: "verify setup timeout envelope",
+        model: "openai-codex/gpt-5.4",
+      },
+      {
+        agentSessionKey: "agent:main:main",
+        agentChannel: "discord",
+        workspaceDir: "/tmp/requester-workspace",
+      },
+    );
+
+    expect(result.status).toBe("accepted");
+    expect(capturedCalls.filter((call) => call.method === "sessions.patch")).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ timeoutMs: 90_000 }),
+        expect.objectContaining({ timeoutMs: 90_000 }),
+      ]),
+    );
+    expect(capturedCalls.find((call) => call.method === "agent")?.timeoutMs).toBe(30_000);
+  });
+
   it("forwards normalized thinking to the agent run", async () => {
     const calls: Array<{ method?: string; params?: unknown }> = [];
     hoisted.callGatewayMock.mockImplementation(
@@ -316,7 +355,7 @@ describe("spawnSubagentDirect seam flow", () => {
 
     expect(result).toMatchObject({
       status: "error",
-      childSessionKey: expect.stringMatching(/^agent:main:subagent:/),
+      attemptedChildSessionKey: expect.stringMatching(/^agent:main:subagent:/),
     });
     expect(result.error ?? "").toContain("invalid model");
     expect(

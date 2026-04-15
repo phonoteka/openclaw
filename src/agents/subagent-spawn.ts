@@ -71,6 +71,17 @@ type SubagentSpawnDeps = {
   updateSessionStore: typeof updateSessionStore;
 };
 
+/**
+ * Subagent setup mutates session-store metadata before and after the child run
+ * starts. Live stores can have large per-agent `sessions.json` files and a
+ * queued writer can legitimately push `sessions.patch` past the generic 10s
+ * gateway-call timeout. Keep this bounded but above the session-store lock
+ * queue/watchdog envelope so spawn setup fails as an explicit session-store
+ * error instead of an opaque caller-side `gateway timeout`.
+ */
+const SUBAGENT_SESSION_MUTATION_RPC_TIMEOUT_MS = 90_000;
+const SUBAGENT_AGENT_START_RPC_TIMEOUT_MS = 30_000;
+
 const defaultSubagentSpawnDeps: SubagentSpawnDeps = {
   callGateway,
   getGlobalHookRunner,
@@ -243,7 +254,7 @@ async function cleanupProvisionalSession(
         emitLifecycleHooks: options?.emitLifecycleHooks === true,
         deleteTranscript: options?.deleteTranscript === true,
       },
-      timeoutMs: 10_000,
+      timeoutMs: SUBAGENT_SESSION_MUTATION_RPC_TIMEOUT_MS,
     });
   } catch {
     // Best-effort cleanup only.
@@ -542,7 +553,7 @@ export async function spawnSubagentDirect(
       await callSubagentGateway({
         method: "sessions.patch",
         params: { key: childSessionKey, ...patch },
-        timeoutMs: 10_000,
+        timeoutMs: SUBAGENT_SESSION_MUTATION_RPC_TIMEOUT_MS,
       });
       return undefined;
     } catch (err) {
@@ -575,7 +586,7 @@ export async function spawnSubagentDirect(
         await callSubagentGateway({
           method: "sessions.delete",
           params: { key: childSessionKey, emitLifecycleHooks: false },
-          timeoutMs: 10_000,
+          timeoutMs: SUBAGENT_SESSION_MUTATION_RPC_TIMEOUT_MS,
         });
       } catch {
         // Best-effort cleanup only.
@@ -607,7 +618,7 @@ export async function spawnSubagentDirect(
         await callSubagentGateway({
           method: "sessions.delete",
           params: { key: childSessionKey, emitLifecycleHooks: false },
-          timeoutMs: 10_000,
+          timeoutMs: SUBAGENT_SESSION_MUTATION_RPC_TIMEOUT_MS,
         });
       } catch {
         // Best-effort cleanup only.
@@ -748,7 +759,7 @@ export async function spawnSubagentDirect(
           : {}),
         ...publicSpawnedMetadata,
       },
-      timeoutMs: 10_000,
+      timeoutMs: SUBAGENT_AGENT_START_RPC_TIMEOUT_MS,
     });
     const runId = readGatewayRunId(response);
     if (runId) {
@@ -802,7 +813,7 @@ export async function spawnSubagentDirect(
           deleteTranscript: true,
           emitLifecycleHooks,
         },
-        timeoutMs: 10_000,
+        timeoutMs: SUBAGENT_SESSION_MUTATION_RPC_TIMEOUT_MS,
       });
     } catch {
       // Best-effort only.
@@ -851,7 +862,7 @@ export async function spawnSubagentDirect(
           deleteTranscript: true,
           emitLifecycleHooks: threadBindingReady,
         },
-        timeoutMs: 10_000,
+        timeoutMs: SUBAGENT_SESSION_MUTATION_RPC_TIMEOUT_MS,
       });
     } catch {
       // Best-effort cleanup only.

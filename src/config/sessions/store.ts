@@ -601,8 +601,11 @@ async function drainSessionStoreLockQueue(storePath: string): Promise<void> {
           continue;
         }
 
-        const remainingTimeoutMs = task.timeoutMs ?? Number.POSITIVE_INFINITY;
-        if (task.timeoutMs != null && remainingTimeoutMs <= 0) {
+        const remainingTimeoutMs =
+          task.deadlineAtMs == null
+            ? Number.POSITIVE_INFINITY
+            : Math.max(0, task.deadlineAtMs - Date.now());
+        if (task.deadlineAtMs != null && remainingTimeoutMs <= 0) {
           task.reject(lockTimeoutError(storePath));
           continue;
         }
@@ -670,6 +673,7 @@ async function withSessionStoreLock<T>(
       resolve: (value) => resolve(value as T),
       reject,
       timeoutMs: hasTimeout ? timeoutMs : undefined,
+      deadlineAtMs: hasTimeout ? Date.now() + timeoutMs : undefined,
       staleMs,
     };
 

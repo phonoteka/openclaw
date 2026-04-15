@@ -47,4 +47,28 @@ describe("withSessionStoreLock", () => {
       maxHoldMs: undefined,
     });
   });
+
+  it("counts time spent waiting in the in-process queue against the lock timeout", async () => {
+    let releaseFirst: (() => void) | undefined;
+    const first = withSessionStoreLockForTest(
+      "/tmp/openclaw-store.json",
+      async () => {
+        await new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        });
+      },
+      { timeoutMs: 1_000 },
+    );
+    const second = withSessionStoreLockForTest(
+      "/tmp/openclaw-store.json",
+      async () => "second",
+      { timeoutMs: 1 },
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    releaseFirst?.();
+    await first;
+    await expect(second).rejects.toThrow("timeout waiting for session store lock");
+    expect(acquireSessionWriteLockMock).toHaveBeenCalledTimes(1);
+  });
 });
