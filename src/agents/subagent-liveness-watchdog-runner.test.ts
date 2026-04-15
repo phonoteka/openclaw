@@ -81,6 +81,87 @@ describe("subagent liveness watchdog runner", () => {
     expect(result.state.runs["run-1"]?.abortCycles).toBe(1);
   });
 
+  it("does not inject controller escalations into parent sessions by default", async () => {
+    const sendSession = vi.fn(async () => {});
+    const state = createEmptySubagentLivenessWatchdogState();
+    state.runs["run-1"] = {
+      softPromptedAt: NOW - 16 * 60_000,
+      abortCycles: 2,
+    };
+
+    const result = await runSubagentLivenessWatchdogOnce({
+      cfg: { agents: { defaults: { subagents: { watchdog: { enabled: true } } } } },
+      deps: {
+        now: () => NOW,
+        loadRuns: () => [makeRun({ createdAt: NOW - 60 * 60_000 })],
+        loadState: () => state,
+        saveState: vi.fn(),
+        sendSession,
+      },
+    });
+
+    expect(result.executed).toMatchObject([{ kind: "escalate_controller" }]);
+    expect(sendSession).not.toHaveBeenCalled();
+    expect(result.state.runs["run-1"]?.lastActionKind).toBe("escalate_controller");
+  });
+
+  it("can opt in to controller escalation delivery", async () => {
+    const sendSession = vi.fn(async () => {});
+    const state = createEmptySubagentLivenessWatchdogState();
+    state.runs["run-1"] = {
+      softPromptedAt: NOW - 16 * 60_000,
+      abortCycles: 2,
+    };
+
+    await runSubagentLivenessWatchdogOnce({
+      cfg: {
+        agents: {
+          defaults: {
+            subagents: {
+              watchdog: {
+                enabled: true,
+                controllerNotificationsEnabled: true,
+              },
+            },
+          },
+        },
+      },
+      deps: {
+        now: () => NOW,
+        loadRuns: () => [makeRun({ createdAt: NOW - 60 * 60_000 })],
+        loadState: () => state,
+        saveState: vi.fn(),
+        sendSession,
+      },
+    });
+
+    expect(sendSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionKey: "agent:main:telegram:topic:1",
+        message: expect.stringContaining("Subagent watchdog escalation"),
+      }),
+    );
+  });
+
+  it("prunes stale watchdog state entries that are no longer active inputs", async () => {
+    const state = createEmptySubagentLivenessWatchdogState();
+    state.runs["run-1"] = { softPromptedAt: NOW - 1_000 };
+    state.runs["session:old-child"] = { softPromptedAt: NOW - 1_000 };
+
+    const result = await runSubagentLivenessWatchdogOnce({
+      cfg: { agents: { defaults: { subagents: { watchdog: { enabled: true } } } } },
+      deps: {
+        now: () => NOW,
+        loadRuns: () => [makeRun({ createdAt: NOW - 1_000 })],
+        loadState: () => state,
+        saveState: vi.fn(),
+        sendSession: vi.fn(async () => {}),
+      },
+    });
+
+    expect(Object.keys(result.state.runs)).toEqual(["run-1"]);
+  });
+
   it("merges registry runs with session-level spawned children", async () => {
     const sendSession = vi.fn(async () => {});
     const registryRun = makeRun({ runId: "fresh-registry-run", createdAt: NOW - 1_000 });

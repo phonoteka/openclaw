@@ -15,6 +15,7 @@ export const DEFAULT_SUBAGENT_LIVENESS_WATCHDOG_POLICY = {
   maxAbortCyclesPerRun: 2,
   controllerNudgeCooldownSeconds: 3 * 60 * 60,
   sessionFallbackMaxAgeSeconds: 6 * 60 * 60,
+  controllerNotificationsEnabled: false,
 } as const;
 
 export type SubagentLivenessWatchdogPolicy = {
@@ -25,6 +26,7 @@ export type SubagentLivenessWatchdogPolicy = {
   maxAbortCyclesPerRun?: number;
   controllerNudgeCooldownSeconds?: number;
   sessionFallbackMaxAgeSeconds?: number;
+  controllerNotificationsEnabled?: boolean;
 };
 
 export type ResolvedSubagentLivenessWatchdogPolicy = Required<SubagentLivenessWatchdogPolicy>;
@@ -155,6 +157,9 @@ export function resolveSubagentLivenessWatchdogPolicy(
       policy?.sessionFallbackMaxAgeSeconds,
       DEFAULT_SUBAGENT_LIVENESS_WATCHDOG_POLICY.sessionFallbackMaxAgeSeconds,
     ),
+    controllerNotificationsEnabled:
+      policy?.controllerNotificationsEnabled ??
+      DEFAULT_SUBAGENT_LIVENESS_WATCHDOG_POLICY.controllerNotificationsEnabled,
   };
 }
 
@@ -463,6 +468,25 @@ export function applySubagentLivenessWatchdogAction(
 
   next.runs[action.runId] = entry;
   return next;
+}
+
+export function pruneSubagentLivenessWatchdogState(
+  state: SubagentLivenessWatchdogState,
+  activeRunIds: Iterable<string>,
+  now = Date.now(),
+): SubagentLivenessWatchdogState {
+  const active = new Set(Array.from(activeRunIds, (runId) => runId.trim()).filter(Boolean));
+  const runs: Record<string, SubagentLivenessWatchdogRunState> = {};
+  for (const [runId, entry] of Object.entries(state.runs ?? {})) {
+    if (active.has(runId)) {
+      runs[runId] = entry;
+    }
+  }
+  return {
+    version: SUBAGENT_LIVENESS_WATCHDOG_STATE_VERSION,
+    runs,
+    lastInspectAt: now,
+  };
 }
 
 function dedupeLatestRunsByChildSessionKey(runs: SubagentRunRecord[]): SubagentRunRecord[] {

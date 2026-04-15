@@ -242,6 +242,7 @@ export const AgentDefaultsSchema = z
             maxAbortCyclesPerRun: z.number().int().min(0).optional(),
             controllerNudgeCooldownSeconds: z.number().int().min(0).optional(),
             sessionFallbackMaxAgeSeconds: z.number().int().min(0).optional(),
+            controllerNotificationsEnabled: z.boolean().optional(),
           })
           .strict()
           .optional(),

@@ -11,6 +11,8 @@ import {
   createEmptySubagentLivenessWatchdogState,
   loadSubagentLivenessWatchdogStateFromDisk,
   planSubagentLivenessWatchdogActions,
+  pruneSubagentLivenessWatchdogState,
+  resolveSubagentLivenessWatchdogPolicy,
   saveSubagentLivenessWatchdogStateToDisk,
   type SubagentLivenessWatchdogAction,
   type SubagentLivenessWatchdogPolicy,
@@ -118,6 +120,11 @@ export async function runSubagentLivenessWatchdogOnce(params: {
     ? await deps.loadSupervisorInputs({ cfg: params.cfg, registryRuns, policy, now })
     : await buildDefaultOpenClawSubagentSupervisorInputs(params.cfg, registryRuns, policy, now);
   let state = deps.loadState?.() ?? loadSubagentLivenessWatchdogStateFromDisk();
+  state = pruneSubagentLivenessWatchdogState(
+    state,
+    supervisorInputs.runs.map((run) => run.runId ?? ""),
+    now,
+  );
   const planned = planSubagentLivenessWatchdogActions({
     runs: supervisorInputs.runs,
     state,
@@ -148,14 +155,12 @@ export async function runSubagentLivenessWatchdogOnce(params: {
     }
   }
 
-  if (executed.length > 0 || state.lastInspectAt !== now) {
-    state = {
-      version: state.version ?? createEmptySubagentLivenessWatchdogState().version,
-      runs: state.runs ?? {},
-      lastInspectAt: now,
-    };
-    (deps.saveState ?? saveSubagentLivenessWatchdogStateToDisk)(state);
-  }
+  state = {
+    version: state.version ?? createEmptySubagentLivenessWatchdogState().version,
+    runs: state.runs ?? {},
+    lastInspectAt: now,
+  };
+  (deps.saveState ?? saveSubagentLivenessWatchdogStateToDisk)(state);
 
   return { planned, executed, errors, state };
 }
@@ -178,7 +183,11 @@ async function executeSubagentLivenessWatchdogAction(params: {
       cfg: params.cfg,
       sessionKey: action.childSessionKey,
     });
-    if (action.controllerSessionKey && action.message) {
+    if (
+      action.controllerSessionKey &&
+      action.message &&
+      shouldSendControllerWatchdogMessage(params.cfg)
+    ) {
       await sendWatchdogMessage({
         deps: params.deps,
         sessionKey: action.controllerSessionKey,
@@ -194,12 +203,20 @@ async function executeSubagentLivenessWatchdogAction(params: {
   if (!sessionKey) {
     return;
   }
+  if (action.kind !== "soft_prompt_child" && !shouldSendControllerWatchdogMessage(params.cfg)) {
+    return;
+  }
   await sendWatchdogMessage({
     deps: params.deps,
     sessionKey,
     message: action.message ?? buildDefaultWatchdogMessage(action),
     idempotencyKey: buildActionIdempotencyKey(action),
   });
+}
+
+function shouldSendControllerWatchdogMessage(cfg: OpenClawConfig): boolean {
+  return resolveSubagentLivenessWatchdogPolicy(cfg.agents?.defaults?.subagents?.watchdog)
+    .controllerNotificationsEnabled;
 }
 
 async function buildDefaultOpenClawSubagentSupervisorInputs(

@@ -376,6 +376,8 @@ export type AgentDefaultsConfig = {
       controllerNudgeCooldownSeconds?: number;
       /** Maximum age for session-store-only active fallback rows. Default: 21600. */
       sessionFallbackMaxAgeSeconds?: number;
+      /** Allow watchdog controller nudges/escalations to be delivered into parent sessions. Default: false. */
+      controllerNotificationsEnabled?: boolean;
     };
     /** Gateway timeout in ms for sub-agent announce delivery calls (default: 90000). */
     announceTimeoutMs?: number;
