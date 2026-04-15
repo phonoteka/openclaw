@@ -1,0 +1,641 @@
+<openclaw-code-graph-like
+  id="openclaw-fork-code-graph-20260415"
+  format="xml-like-for-ai-navigation"
+  repo="/home/openclaw/openclaw"
+  branch="plastinka/live-hotfixes"
+  product="OpenClaw"
+  purpose="Compressed source-of-truth map from architecture concepts to real fork code. Use before broad diagnosis, refactor, or session/gateway work."
+>
+  <coverage id="graph-coverage-all-tracked-code" contract="all tracked fork code is represented">
+    <artifact id="full-file-index" href=".agent/tasks/openclaw-code-graph-20260415/file-index.xml" source="git ls-files" trackedFiles="13922"/>
+    <artifact id="file-summary" href=".agent/tasks/openclaw-code-graph-20260415/file-summary.xml" source="git ls-files grouped by top-level path"/>
+    <scope id="coverage-scope" format="md">
+- Included: every git-tracked file in this fork: `src`, `extensions`, `apps`, `ui`, `packages`, `scripts`, `docs`, `test`, CI, agent instructions, and root configuration.
+- Excluded: untracked runtime state, `node_modules`, untracked `dist` or build outputs, local secrets, logs, live transcripts, and live config under `/home/openclaw/.openclaw`.
+- Interpretation: every file path in `.agent/tasks/openclaw-code-graph-20260415/file-index.xml` is a graph node. Module nodes below group those file nodes by ownership, boundary, and runtime role.
+- This graph is intentionally XML-like, not strict XML: path crumbs are markdown lists inside semantic parent nodes so an agent can scan them cheaply.
+    </scope>
+    <topology id="tracked-top-level-topology" format="md">
+- `src`: core runtime, CLI, gateway, agents, tools, config, channels, plugins, security, UI host, tests colocated with source.
+- `extensions`: bundled plugin tree: channels, providers, memory, QA, media, setup, and runtime plugin packages.
+- `apps`: Android, iOS, macOS, shared app protocol surfaces.
+- `ui`: Control UI and generated locale/i18n surfaces.
+- `packages`: published SDK/package contract packages.
+- `scripts`: build, check, schema/codegen, release, QA, diagnostics, and live test entrypoints.
+- `test`: shared Vitest projects, helpers, fixtures, and test config.
+- `docs`: public docs plus generated hash baselines for schema/API drift.
+    </topology>
+  </coverage>
+
+  <vocabulary id="graph-vocabulary" format="md">
+- module: owned source area with responsibility, contracts, and graph edges.
+- contract: invariant that must remain true when touching the module or adjacent flows.
+- edge: dependency or runtime/control/data relationship between module nodes.
+- flow: ordered movement of control/data through modules.
+- file-index: exhaustive tracked file list; use it to jump from this compressed graph to concrete code.
+- session: durable runtime identity and metadata record in the session store, not just a chat thread.
+- child-session/subagent: spawned session linked to a parent session; a spawn acknowledgement is not completion.
+- live config: host-local `/home/openclaw/.openclaw/openclaw.json`; useful diagnostic input, not git source truth.
+- gateway: local control-plane process exposing HTTP, WebSocket, RPC, protocol facades, health/readiness, sessions, plugins, and channels.
+  </vocabulary>
+
+  <root-contracts id="repo-root-contracts">
+    <contract id="repo-guidelines" path="AGENTS.md">
+      <rule id="repo-path-replies">Repo-local chat references prefer repo-root paths, while this artifact stores absolute repo metadata for machine navigation.</rule>
+      <rule id="repo-security-codeowners">Respect CODEOWNERS/security-restricted paths; do not drive-by edit restricted surfaces.</rule>
+      <rule id="repo-core-extension-agnostic">Core must remain extension-agnostic; plugin behavior crosses through manifest metadata, capability registries, and plugin-sdk surfaces.</rule>
+      <rule id="repo-gateway-protocol-public-contract">Gateway protocol changes are public contract changes and must be additive unless explicitly versioned with docs/codegen follow-through.</rule>
+      <rule id="repo-config-surfaces-aligned">Public config surfaces must stay aligned: TS types, zod/schema, generated metadata, docs baselines, help, and runtime payloads.</rule>
+      <rule id="repo-prompt-cache-stability">Prompt-cache stability is correctness/perf critical; deterministic ordering is mandatory for model/tool payload assembly.</rule>
+      <rule id="repo-build-impact-gate">Build-impacting changes require `pnpm build` before landing.</rule>
+    </contract>
+
+    <contract id="plugin-boundary" paths="extensions/AGENTS.md src/plugin-sdk/AGENTS.md src/plugins/AGENTS.md">
+      <rule id="plugin-no-core-internal-imports">Bundled plugins live under `extensions/*` and must not import core `src/**` production internals.</rule>
+      <rule id="plugin-public-sdk-only">Plugin-facing public API lives under `src/plugin-sdk/*`, `packages/plugin-sdk/*`, and package exports.</rule>
+      <rule id="plugin-manifest-first">Plugin discovery, setup, enablement, and activation planning are manifest-first and metadata-driven.</rule>
+      <rule id="plugin-runtime-narrow-loaders">Runtime execution uses narrow targeted loaders; broad mutable global registries are transitional compatibility surfaces.</rule>
+      <rule id="plugin-extension-owned-compat">Extension-owned legacy repair, provider defaults, onboarding, and auth detection belong in the owning extension or doctor-owned repair path.</rule>
+    </contract>
+
+    <contract id="channel-boundary" path="src/channels/AGENTS.md">
+      <rule id="channel-core-vs-sdk">`src/channels/**` is core implementation; plugin channel seams belong in plugin-sdk channel contracts.</rule>
+      <rule id="channel-all-channels-on-shared-refactor">Refactors of shared routing, allowlists, onboarding, or command gates must account for all built-in and bundled plugin channels.</rule>
+      <rule id="channel-delivery-context-is-contract">Channel delivery context is the runtime contract between ingress, sessions, reply pipeline, and egress delivery.</rule>
+    </contract>
+
+    <contract id="runtime-owner" liveService="openclaw-gateway.service">
+      <rule id="runtime-openclaw-user-owner">Production gateway process and workspace files on this host are expected to run as `openclaw:openclaw`.</rule>
+      <rule id="runtime-no-root-owned-workspace">Do not leave root-owned files under `/home/openclaw/openclaw` or `/home/openclaw/.openclaw`.</rule>
+      <rule id="runtime-live-config-not-source-schema">Live config lives outside git at `/home/openclaw/.openclaw/openclaw.json`; verify repo schema before treating any live key as supported contract.</rule>
+      <rule id="runtime-systemd-active-not-health">A bound port or systemd active state is insufficient proof of working gateway behavior; measure RPC/health latency and channel/session flow.</rule>
+    </contract>
+  </root-contracts>
+
+  <module-graph id="core-module-graph">
+    <module id="bootstrap-cli" kind="entrypoint">
+      <paths id="bootstrap-cli-owned-paths" format="md">
+- `openclaw.mjs`
+- `scripts/run-node.mjs`
+- `src/entry.ts`
+- `src/cli/**`
+- `src/commands/**`
+      </paths>
+      <responsibility id="bootstrap-cli-responsibility">Node version gate, dist fallback, dev-source rebuild, CLI command routing, and command-time config/secret resolution.</responsibility>
+      <edges id="bootstrap-cli-edges">
+        <edge id="bootstrap-to-gateway-run" to="gateway-runtime" label="`openclaw gateway run` starts control plane"/>
+        <edge id="bootstrap-to-agent-run" to="agent-runtime" label="agent/RPC commands start model runner"/>
+        <edge id="bootstrap-to-models-auth" to="models-auth" label="models/auth/profile commands"/>
+        <edge id="bootstrap-to-plugin-system" to="plugin-system" label="plugin install/enable/status commands"/>
+      </edges>
+      <contracts id="bootstrap-cli-contracts">
+        <contract id="bootstrap-node-version-contract">`openclaw.mjs` requires Node 22.12+.</contract>
+        <contract id="bootstrap-dev-rebuild-contract">`scripts/run-node.mjs` rebuilds `dist` when git HEAD, watched source, extension metadata, or config roots require it.</contract>
+        <contract id="bootstrap-secret-resolution-contract">Commands should resolve config secrets through command-secret target IDs, not ad hoc file reads.</contract>
+      </contracts>
+    </module>
+
+    <module id="gateway-runtime" kind="control-plane-server">
+      <paths id="gateway-runtime-owned-paths" format="md">
+- `src/gateway/server.ts`
+- `src/gateway/server.impl.ts`
+- `src/gateway/server-http.ts`
+- `src/gateway/server-methods/**`
+- `src/gateway/protocol/**`
+- `src/gateway/call.ts`
+- `src/gateway/client.ts`
+- `src/gateway/server/ws-connection/**`
+      </paths>
+      <responsibility id="gateway-runtime-responsibility">Local HTTP/WebSocket RPC server, auth, health/readiness, sessions, agent dispatch, channel/sidecar startup, plugin HTTP routes, OpenAI-compatible HTTP facades.</responsibility>
+      <edges id="gateway-runtime-edges">
+        <edge id="gateway-to-config-system" to="config-system" label="load runtime config, auth, gateway settings"/>
+        <edge id="gateway-to-session-store" to="session-store" label="sessions.* RPC, chat.history, lifecycle"/>
+        <edge id="gateway-to-agent-runtime" to="agent-runtime" label="agent RPC starts embedded/CLI/ACP runs"/>
+        <edge id="gateway-to-plugin-system" to="plugin-system" label="bootstrap plugins, route plugin HTTP, expose runtime services"/>
+        <edge id="gateway-to-channels-runtime" to="channels-runtime" label="start channels and sidecars"/>
+        <edge id="gateway-to-hooks-runtime" to="hooks-runtime" label="/hooks dispatch and internal hooks"/>
+      </edges>
+      <contracts id="gateway-runtime-contracts">
+        <contract id="gateway-health-readiness-contract">`/health` and `/healthz` report liveness; `/ready` and `/readyz` report readiness. Neither alone proves channel/session progress under event-loop or queue contention.</contract>
+        <contract id="gateway-rpc-scope-contract">RPC method scopes are least-privilege and resolved by gateway method scope code plus agent gateway tool policy.</contract>
+        <contract id="gateway-protocol-codegen-contract">Protocol schema changes flow through `src/gateway/protocol/schema.ts` and generated client surfaces.</contract>
+        <contract id="gateway-timeout-diagnostic-contract">A gateway timeout on `sessions_spawn` means the control-plane call did not complete within caller timeout; diagnose gateway event loop, queue, auth/model runner blocking, and session-store latency before blaming Telegram/token noise.</contract>
+      </contracts>
+    </module>
+
+    <module id="config-system" kind="public-contract">
+      <paths id="config-system-owned-paths" format="md">
+- `src/config/config.ts`
+- `src/config/types*.ts`
+- `src/config/zod-schema*.ts`
+- `src/config/schema.base.generated.ts`
+- `src/config/sessions/**`
+- `scripts/generate-base-config-schema.ts`
+- `scripts/generate-config-doc-baseline.ts`
+      </paths>
+      <responsibility id="config-system-responsibility">Load, validate, normalize, migrate, expose, and document OpenClaw config and session-store contracts.</responsibility>
+      <edges id="config-system-edges">
+        <edge id="config-to-gateway" to="gateway-runtime" label="startup/runtime config"/>
+        <edge id="config-to-agent" to="agent-runtime" label="model, tools, compaction, workspace, skills"/>
+        <edge id="config-to-channels" to="channels-runtime" label="channel accounts/tokens/gates"/>
+        <edge id="config-to-plugins" to="plugin-system" label="plugin enablement/config entries"/>
+        <edge id="config-to-models-auth" to="models-auth" label="provider auth profiles and model defaults"/>
+      </edges>
+      <contracts id="config-system-contracts">
+        <contract id="config-schema-drift-contract">Config schema, TS types, docs baselines, generated metadata, and user-facing payloads must remain synchronized.</contract>
+        <contract id="config-legacy-migration-contract">Retired public keys remain compatible through raw-config migration or doctor repair, not by re-exposing aliases in public schema/help/baselines.</contract>
+        <contract id="config-hooks-entries-contract">`hooks.internal.entries` is canonical public hook config; `hooks.internal.handlers` is compatibility-only input.</contract>
+        <contract id="config-live-local-contract">Host-local config can explain failures but cannot define project architecture unless repo schema accepts it.</contract>
+      </contracts>
+    </module>
+
+    <module id="session-store" kind="stateful-runtime">
+      <paths id="session-store-owned-paths" format="md">
+- `src/config/sessions.ts`
+- `src/config/sessions/**`
+- `src/gateway/sessions-resolve.ts`
+- `src/gateway/session-utils.ts`
+- `src/gateway/session-compaction-checkpoints.ts`
+- `src/sessions/**`
+      </paths>
+      <responsibility id="session-store-responsibility">Persist session entries, transcript paths, session-key resolution, child-session relationships, overrides, status, usage, delivery context, and compaction checkpoints.</responsibility>
+      <edges id="session-store-edges">
+        <edge id="session-to-agent" to="agent-runtime" label="agent run reads/writes session entry"/>
+        <edge id="session-to-channels" to="channels-runtime" label="deliveryContext maps session to channel/to/thread"/>
+        <edge id="session-to-subagents" to="subagent-system" label="parentSessionKey, childSessions, status"/>
+        <edge id="session-to-compaction" to="compaction-memory" label="checkpoint and transcript rewrite records"/>
+      </edges>
+      <contracts id="session-store-contracts">
+        <contract id="session-key-routing-contract">Session keys are durable routing identifiers; use sessions.resolve/list helpers instead of string guessing.</contract>
+        <contract id="session-transcript-cache-contract">Transcript rewrite/compaction must preserve recent prompt-cache stability when possible.</contract>
+        <contract id="session-child-lifecycle-contract">Child session metadata must distinguish spawned, running, failed, completed, stale, and orphaned states well enough for parent recovery.</contract>
+        <contract id="session-output-bounds-contract">History/status payloads exposed to parent runs must be bounded and summarized to avoid poisoning parent context.</contract>
+      </contracts>
+    </module>
+
+    <module id="channels-runtime" kind="ingress-egress">
+      <paths id="channels-runtime-owned-paths" format="md">
+- `src/channels/**`
+- `extensions/telegram/**`
+- `extensions/discord/**`
+- `extensions/slack/**`
+- `extensions/signal/**`
+- `extensions/imessage/**`
+- `extensions/whatsapp/**`
+- `extensions/matrix/**`
+- `extensions/zalo/**`
+- `extensions/voice-call/**`
+      </paths>
+      <responsibility id="channels-runtime-responsibility">Normalize inbound messages, command triggers, account/channel identity, typing, delivery, reply chunking, and channel-specific setup/status.</responsibility>
+      <edges id="channels-runtime-edges">
+        <edge id="channels-to-reply-pipeline" to="reply-pipeline" label="inbound message invokes reply dispatch"/>
+        <edge id="channels-to-session-store" to="session-store" label="delivery context and thread binding"/>
+        <edge id="channels-to-plugin-system" to="plugin-system" label="channel plugins register runtime behavior"/>
+        <edge id="channels-to-security-policy" to="security-policy" label="auth/allowlists/owner/elevated checks"/>
+      </edges>
+      <contracts id="channels-runtime-contracts">
+        <contract id="channels-sdk-boundary-contract">Channel plugin authors use plugin-sdk channel contracts, not `src/channels` internals.</contract>
+        <contract id="channels-routing-all-implementations-contract">Shared routing/allowlist/command-gating changes must include built-in and bundled plugin channels.</contract>
+        <contract id="channels-token-noise-contract">Channel token/auth warnings can be false noise when gateway/RPC/model transport is the actual failure; correlate with session and agent-run logs.</contract>
+      </contracts>
+    </module>
+
+    <module id="reply-pipeline" kind="message-orchestrator">
+      <paths id="reply-pipeline-owned-paths" format="md">
+- `src/auto-reply/**`
+      </paths>
+      <responsibility id="reply-pipeline-responsibility">Turn channel ingress into command handling or agent runs; manage queues, active-run policy, streaming/block replies, followups, directives, and per-session runtime config.</responsibility>
+      <edges id="reply-pipeline-edges">
+        <edge id="reply-to-agent" to="agent-runtime" label="runReplyAgent to runAgentTurnWithFallback"/>
+        <edge id="reply-to-compaction" to="compaction-memory" label="preflight compaction and memory flush"/>
+        <edge id="reply-to-subagents" to="subagent-system" label="commands-subagents and sessions_* tools"/>
+        <edge id="reply-to-channels" to="channels-runtime" label="reply payloads back to origin channel"/>
+        <edge id="reply-to-models-auth" to="models-auth" label="model directives and fallback notices"/>
+      </edges>
+      <contracts id="reply-pipeline-contracts">
+        <contract id="reply-queue-transcript-contract">Queued followups and active-run actions must not corrupt the active session transcript.</contract>
+        <contract id="reply-command-gate-contract">Commands route through registry/gates; elevated actions respect owner/allowlist policy.</contract>
+        <contract id="reply-block-stream-timeout-contract">Block streaming and followup delivery are bounded by timeout and channel payload constraints.</contract>
+        <contract id="reply-health-contention-contract">Health/status checks and live messages can compete for the same runtime queues; diagnostics must measure both control-plane and user-message paths.</contract>
+      </contracts>
+    </module>
+
+    <module id="agent-runtime" kind="model-runner">
+      <paths id="agent-runtime-owned-paths" format="md">
+- `src/agents/agent-command.ts`
+- `src/agents/command/**`
+- `src/agents/harness/**`
+- `src/agents/pi-embedded-runner/**`
+- `src/agents/cli-runner/**`
+- `src/acp/**`
+      </paths>
+      <responsibility id="agent-runtime-responsibility">Resolve agent/session/model/auth/workspace, choose harness, execute turns, persist transcripts, expose tools, stream lifecycle events, and update session store after runs.</responsibility>
+      <edges id="agent-runtime-edges">
+        <edge id="agent-to-models-auth" to="models-auth" label="model selection, auth profile, fallback"/>
+        <edge id="agent-to-tools" to="tool-system" label="agent tools execute gateway/local capabilities"/>
+        <edge id="agent-to-session-store" to="session-store" label="transcript and session metadata"/>
+        <edge id="agent-to-compaction" to="compaction-memory" label="context preflight, overflow recovery, summarization"/>
+        <edge id="agent-to-subagents" to="subagent-system" label="spawned metadata and child runs"/>
+        <edge id="agent-to-security" to="security-policy" label="sandbox/approval/elevated execution gates"/>
+      </edges>
+      <contracts id="agent-runtime-contracts">
+        <contract id="agent-harness-generic-contract">Harness selection is generic: built-in PI, CLI backends, ACP bindings, and plugin harnesses route through narrow seams.</contract>
+        <contract id="agent-fallback-error-context-contract">Model fallback must preserve error context and avoid unsupported configured models.</contract>
+        <contract id="agent-deterministic-payload-contract">Tool/model payload construction must be deterministic for prompt-cache stability.</contract>
+        <contract id="agent-context-overflow-contract">Context overflow/compaction is a first-class run-state issue, not just a provider error string.</contract>
+      </contracts>
+    </module>
+
+    <module id="compaction-memory" kind="context-control">
+      <paths id="compaction-memory-owned-paths" format="md">
+- `src/agents/compaction.ts`
+- `src/agents/pi-embedded-runner/compact*.ts`
+- `src/agents/pi-embedded-runner/run/preemptive-compaction.ts`
+- `src/agents/pi-embedded-runner/tool-result-char-estimator.ts`
+- `src/agents/pi-embedded-runner/tool-result-truncation.ts`
+- `src/auto-reply/reply/agent-runner-memory.ts`
+- `src/hooks/bundled/session-memory/**`
+- `src/memory-host-sdk/**`
+- `packages/memory-host-sdk/**`
+- `extensions/memory-core/**`
+- `extensions/memory-lancedb/**`
+      </paths>
+      <responsibility id="compaction-memory-responsibility">Estimate context, preflight before prompts, truncate heavy tool results, compact transcript history, flush session memory, index/search memory, and emit compaction diagnostics.</responsibility>
+      <edges id="compaction-memory-edges">
+        <edge id="compaction-to-agent" to="agent-runtime" label="guard model call budget and recover overflow"/>
+        <edge id="compaction-to-session" to="session-store" label="checkpoint snapshots and rewritten transcripts"/>
+        <edge id="compaction-to-plugin" to="plugin-system" label="memory providers and compaction hooks"/>
+        <edge id="compaction-to-models-auth" to="models-auth" label="embedding/model provider selection"/>
+      </edges>
+      <contracts id="compaction-memory-contracts">
+        <contract id="compaction-serialized-size-contract">Token estimator and serialized-char estimator must both count prompt size; hidden serialized assistant/tool content can dominate context.</contract>
+        <contract id="compaction-identifier-preservation-contract">Compaction must not silently erase critical identifiers; identifier preservation needs regression coverage.</contract>
+        <contract id="compaction-truncation-before-full-contract">Tool-result truncation is preferred when sufficient; full compaction is used when truncation cannot recover enough budget.</contract>
+        <contract id="compaction-cache-prefix-contract">When truncating or compacting, preserve stable recent/prefix bytes where possible to avoid needless prompt-cache invalidation.</contract>
+      </contracts>
+    </module>
+
+    <module id="subagent-system" kind="session-fanout">
+      <paths id="subagent-system-owned-paths" format="md">
+- `src/agents/tools/sessions-spawn-tool.ts`
+- `src/agents/tools/sessions-list-tool.ts`
+- `src/agents/tools/sessions-history-tool.ts`
+- `src/agents/tools/sessions-send-tool.ts`
+- `src/agents/subagent-*.ts`
+- `src/agents/acp-spawn*.ts`
+- `src/agents/acp-spawn-parent-stream.ts`
+- `src/acp/**`
+      </paths>
+      <responsibility id="subagent-system-responsibility">Expose sessions_spawn/list/history/send tools, create child sessions, track parent-child relationships, handle ACP thread/session runtime, and announce or deliver child outputs.</responsibility>
+      <edges id="subagent-system-edges">
+        <edge id="subagent-to-gateway" to="gateway-runtime" label="sessions.* and agent RPC methods"/>
+        <edge id="subagent-to-agent" to="agent-runtime" label="child run execution"/>
+        <edge id="subagent-to-session" to="session-store" label="child session metadata and cleanup"/>
+        <edge id="subagent-to-reply" to="reply-pipeline" label="user-facing subagent commands"/>
+      </edges>
+      <contracts id="subagent-system-contracts">
+        <contract id="subagent-spawn-no-channel-delivery-contract">`sessions_spawn` creates/starts child work; it does not deliver to arbitrary channel/to/thread. Use sessions_send/message for delivery.</contract>
+        <contract id="subagent-ack-not-completion-contract">Spawn acknowledgement is not completion; completion requires child status/final output/evidence.</contract>
+        <contract id="subagent-bounded-polling-contract">Subagent polling must be bounded; system prompt warns against tight sessions_list/history loops.</contract>
+        <contract id="subagent-timeout-visible-contract">A failed spawn with gateway timeout is a visible parent failure state and must not masquerade as a successful child start.</contract>
+        <contract id="subagent-stale-child-recovery-contract">Stale or orphaned children require deterministic reconciliation against session store and run state.</contract>
+      </contracts>
+    </module>
+
+    <module id="tool-system" kind="agent-capabilities">
+      <paths id="tool-system-owned-paths" format="md">
+- `src/agents/tools/**`
+- `src/agents/bash-tools*.ts`
+- `src/process/**`
+- `src/process/supervisor/**`
+- `src/mcp/**`
+- `src/web-fetch/**`
+- `src/web-search/**`
+- `src/image-generation/**`
+- `src/media-understanding/**`
+- `src/media-generation/**`
+- `src/music-generation/**`
+- `src/video-generation/**`
+      </paths>
+      <responsibility id="tool-system-responsibility">Agent-facing tools for shell/process, gateway RPC, sessions, MCP, web fetch/search, media generation/understanding, image/PDF/audio, and provider-specific native capabilities.</responsibility>
+      <edges id="tool-system-edges">
+        <edge id="tools-to-gateway" to="gateway-runtime" label="callGatewayTool for RPC tools"/>
+        <edge id="tools-to-security" to="security-policy" label="approval, sandbox, host/node execution gates"/>
+        <edge id="tools-to-plugin" to="plugin-system" label="plugin-registered tools/capabilities"/>
+        <edge id="tools-to-compaction" to="compaction-memory" label="tool-result size and truncation pressure"/>
+      </edges>
+      <contracts id="tool-system-contracts">
+        <contract id="tools-gateway-default-deny-contract">Unknown gateway methods default-deny scopes.</contract>
+        <contract id="tools-mutating-approval-contract">Mutating shell/process operations respect sandbox and approval policy.</contract>
+        <contract id="tools-large-result-contract">Large tool results must be summarized/truncated before they poison context.</contract>
+        <contract id="tools-retry-idempotency-contract">Retries are safe only when operation idempotency and parent-visible state are explicit.</contract>
+      </contracts>
+    </module>
+
+    <module id="models-auth" kind="provider-control">
+      <paths id="models-auth-owned-paths" format="md">
+- `src/agents/model-*.ts`
+- `src/agents/*transport-stream.ts`
+- `src/agents/auth-profiles*.ts`
+- `src/agents/auth-profiles/**`
+- `src/plugins/provider-*.ts`
+- `src/plugin-sdk/provider-*.ts`
+- `extensions/openai/**`
+- `extensions/anthropic/**`
+- `extensions/google/**`
+- `extensions/zai/**`
+- `extensions/openrouter/**`
+      </paths>
+      <responsibility id="models-auth-responsibility">Model refs, provider runtime, auth profiles, auth order/rotation, fallback, model catalog/discovery, streaming wrappers, and provider plugin contracts.</responsibility>
+      <edges id="models-auth-edges">
+        <edge id="models-to-agent" to="agent-runtime" label="provider/model execution"/>
+        <edge id="models-to-plugin" to="plugin-system" label="provider plugins register capabilities/catalog/auth"/>
+        <edge id="models-to-config" to="config-system" label="models/providers config and auth profile source"/>
+        <edge id="models-to-gateway" to="gateway-runtime" label="OpenAI-compatible endpoints and gateway model tests"/>
+      </edges>
+      <contracts id="models-auth-contracts">
+        <contract id="models-provider-specific-contract">Provider-specific auth/config belongs in provider plugins or generic provider seams, not random core special cases.</contract>
+        <contract id="models-fallback-auth-mode-contract">Fallback list must contain models supported by the configured auth mode.</contract>
+        <contract id="models-auth-classification-contract">Auth failure classification drives rotation, cooldown, retry, and fallback behavior.</contract>
+        <contract id="models-refresh-token-reused-contract">`refresh_token_reused` is a model transport/auth failure; it can break answer generation even when gateway/channels are up.</contract>
+      </contracts>
+    </module>
+
+    <module id="plugin-system" kind="extension-control-plane">
+      <paths id="plugin-system-owned-paths" format="md">
+- `src/plugins/**`
+- `src/plugin-sdk/**`
+- `extensions/**`
+- `packages/plugin-sdk/**`
+- `packages/plugin-package-contract/**`
+- `scripts/lib/plugin-sdk-entrypoints.json`
+      </paths>
+      <responsibility id="plugin-system-responsibility">Plugin manifests, discovery, validation, install/uninstall, enablement, public SDK exports, runtime registration, contracts, marketplace, and bundled plugin packaging.</responsibility>
+      <edges id="plugin-system-edges">
+        <edge id="plugin-to-gateway" to="gateway-runtime" label="bootstrap runtime plugins and plugin HTTP routes"/>
+        <edge id="plugin-to-channels" to="channels-runtime" label="channel plugins"/>
+        <edge id="plugin-to-models" to="models-auth" label="provider plugins"/>
+        <edge id="plugin-to-tools" to="tool-system" label="capability/tool plugins"/>
+        <edge id="plugin-to-config" to="config-system" label="plugin config schema and activation"/>
+      </edges>
+      <contracts id="plugin-system-contracts">
+        <contract id="plugin-metadata-alignment-contract">Manifest id, package name, install npmSpec, channel id, and public SDK subpaths must remain aligned.</contract>
+        <contract id="plugin-generic-core-tests-contract">Core tests assert generic plugin contracts; extension-specific behavior belongs in the owning extension where feasible.</contract>
+        <contract id="plugin-sdk-drift-contract">Public SDK drift is checked by plugin-sdk API and exports checks.</contract>
+        <contract id="plugin-runtime-deps-contract">Plugin runtime dependencies belong in the extension package, not root, unless core itself uses them.</contract>
+      </contracts>
+    </module>
+
+    <module id="hooks-runtime" kind="event-policy">
+      <paths id="hooks-runtime-owned-paths" format="md">
+- `src/hooks/**`
+- `src/plugins/hooks*.ts`
+- `src/plugins/wired-hooks-*.test.ts`
+- `src/gateway/hooks*.ts`
+      </paths>
+      <responsibility id="hooks-runtime-responsibility">Internal/bundled hooks, before-agent-start/reply/tool-call/install phases, webhook hook dispatch, hook security, and session-memory integration.</responsibility>
+      <edges id="hooks-runtime-edges">
+        <edge id="hooks-to-gateway" to="gateway-runtime" label="/hooks HTTP dispatch"/>
+        <edge id="hooks-to-agent" to="agent-runtime" label="before/after model/tool lifecycle"/>
+        <edge id="hooks-to-compaction" to="compaction-memory" label="memory and compaction hook paths"/>
+        <edge id="hooks-to-security" to="security-policy" label="token/session/agent/channel hook policy"/>
+      </edges>
+      <contracts id="hooks-runtime-contracts">
+        <contract id="hooks-public-entries-contract">`hooks.internal.entries` is public hook config; `handlers` is compatibility-only input.</contract>
+        <contract id="hooks-dispatch-security-contract">Hook dispatch validates token, channel, target agent, and session key prefix.</contract>
+      </contracts>
+    </module>
+
+    <module id="security-policy" kind="guardrails">
+      <paths id="security-policy-owned-paths" format="md">
+- `src/security/**`
+- `src/secrets/**`
+- `src/gateway/auth*.ts`
+- `src/gateway/server/http-auth.ts`
+- `src/auto-reply/command-auth.ts`
+- `src/auto-reply/reply/commands-allowlist.ts`
+- `src/agents/bash-tools.exec-approval*.ts`
+- `src/agents/sandbox/**`
+      </paths>
+      <responsibility id="security-policy-responsibility">Gateway HTTP/RPC auth, hook auth, owner/allowlist/elevated command gates, secret references, sandboxing, approval requests, and request trust boundaries.</responsibility>
+      <edges id="security-policy-edges">
+        <edge id="security-to-gateway" to="gateway-runtime" label="authorize HTTP/WS/RPC"/>
+        <edge id="security-to-reply" to="reply-pipeline" label="command authorization"/>
+        <edge id="security-to-tools" to="tool-system" label="shell/process approval and sandbox"/>
+        <edge id="security-to-config" to="config-system" label="secret refs and auth config"/>
+      </edges>
+      <contracts id="security-policy-contracts">
+        <contract id="security-closed-code-unions-contract">Never branch on untrusted freeform strings when a closed code union is feasible.</contract>
+        <contract id="security-zod-boundaries-contract">External boundaries prefer zod/schema validation.</contract>
+        <contract id="security-spawn-redaction-contract">Sensitive payloads in sessions_spawn attachments are redacted from transcript persistence.</contract>
+      </contracts>
+    </module>
+
+    <module id="control-ui-and-apps" kind="client-surfaces">
+      <paths id="control-ui-and-apps-owned-paths" format="md">
+- `ui/**`
+- `src/web/**`
+- `src/tui/**`
+- `apps/android/**`
+- `apps/ios/**`
+- `apps/macos/**`
+- `apps/shared/**`
+- `src/canvas-host/**`
+      </paths>
+      <responsibility id="control-ui-and-apps-responsibility">Control UI, TUI, canvas host, web client surfaces, mobile/desktop apps, Swift protocol generation, and browser/canvas runtime.</responsibility>
+      <edges id="control-ui-and-apps-edges">
+        <edge id="ui-to-gateway" to="gateway-runtime" label="HTTP/WS protocol and generated models"/>
+        <edge id="ui-to-config" to="config-system" label="UI config payloads"/>
+        <edge id="ui-to-channels" to="channels-runtime" label="channel/account status views"/>
+      </edges>
+      <contracts id="control-ui-and-apps-contracts">
+        <contract id="ui-i18n-contract">UI i18n/generated locale rules live under `ui/AGENTS.md`.</contract>
+        <contract id="ui-protocol-drift-contract">Protocol model drift is checked by `protocol:gen` and `protocol:gen:swift`.</contract>
+      </contracts>
+    </module>
+
+    <module id="verification-tooling" kind="quality-gates">
+      <paths id="verification-tooling-owned-paths" format="md">
+- `scripts/**`
+- `test/**`
+- `vitest.config.ts`
+- `test/vitest/**`
+- `.github/**`
+- `docs/.generated/**`
+      </paths>
+      <responsibility id="verification-tooling-responsibility">Build, lint, format, typecheck, tests, generated schema/API drift checks, package boundaries, CI workflows, release checks, and performance/import profiling.</responsibility>
+      <edges id="verification-tooling-edges">
+        <edge id="verification-to-plugin" to="plugin-system" label="contract tests and public SDK checks"/>
+        <edge id="verification-to-config" to="config-system" label="config schema/docs checks"/>
+        <edge id="verification-to-gateway" to="gateway-runtime" label="gateway protocol/client tests"/>
+        <edge id="verification-to-agent" to="agent-runtime" label="model runner and session tests"/>
+      </edges>
+      <contracts id="verification-tooling-contracts">
+        <contract id="verification-local-dev-gate-contract">`pnpm check` is the local dev gate; build-impacting/lazy-loading/published-surface changes require `pnpm build`.</contract>
+        <contract id="verification-no-baseline-masking-contract">Do not mutate baselines, inventories, snapshots, ignores, or expected-failure files to hide failures without explicit approval.</contract>
+        <contract id="verification-scope-tests-contract">For narrow changes, run the most direct scoped test; do not use scoped success to ignore plausibly related failures.</contract>
+        <contract id="verification-local-check-throttle-contract">Local TS/check scripts have host-aware/throttled modes; use them for stability instead of letting typecheck appear to hang forever.</contract>
+      </contracts>
+    </module>
+  </module-graph>
+
+  <critical-flows id="critical-runtime-flows">
+    <flow id="cli-to-gateway-start">
+      <step id="cli-gateway-step-node-gate">`openclaw.mjs` validates Node and imports `dist/entry`.</step>
+      <step id="cli-gateway-step-dev-rebuild">`scripts/run-node.mjs` rebuilds `dist` when source/config/git-head is stale.</step>
+      <step id="cli-gateway-step-command-route">`src/cli/program/build-program.ts` routes the gateway run command.</step>
+      <step id="cli-gateway-step-lazy-server">`src/gateway/server.ts` lazy-loads `src/gateway/server.impl.ts`.</step>
+      <step id="cli-gateway-step-start-runtime">`server.impl` resolves config/auth/plugins/channels, creates HTTP server, starts health/readiness and sidecars.</step>
+    </flow>
+
+    <flow id="channel-message-to-agent-reply">
+      <step id="reply-flow-step-ingress-normalize">Channel plugin/core normalizes inbound envelope and delivery context.</step>
+      <step id="reply-flow-step-command-or-agent">`src/auto-reply/dispatch.ts` and `reply.ts` decide command vs agent reply.</step>
+      <step id="reply-flow-step-runner-queue-memory">`agent-runner.ts` handles queue, typing, memory preflight, model/fallback state, streaming/block replies.</step>
+      <step id="reply-flow-step-agent-command">`agent-runner-execution.ts` invokes `src/agents/agent-command.ts`.</step>
+      <step id="reply-flow-step-persist-deliver">`agent-command` resolves session/config/model/auth/workspace, runs harness, persists transcript/session usage, returns reply payloads.</step>
+    </flow>
+
+    <flow id="agent-run-context-control">
+      <step id="context-flow-step-assemble-prompt">Session history and system prompt are assembled in PI runner setup/attempt/payload helpers.</step>
+      <step id="context-flow-step-preflight-estimate">Preemptive compaction estimates prompt size using token and serialized-char estimates.</step>
+      <step id="context-flow-step-truncate-or-compact">If over budget, tool-result truncation and/or compaction is applied before provider call.</step>
+      <step id="context-flow-step-overflow-retry">Overflow during tool loop emits diagnostics, compacts, then retries when policy allows.</step>
+      <step id="context-flow-step-checkpoint">Session transcript/checkpoints persist through session store and gateway compaction checkpoint helpers.</step>
+    </flow>
+
+    <flow id="subagent-spawn-lifecycle">
+      <step id="subagent-flow-step-parent-tool-call">Parent model calls `sessions_spawn` in `src/agents/tools/sessions-spawn-tool.ts`.</step>
+      <step id="subagent-flow-step-validate-request">Tool validates unsupported channel delivery params and chooses runtime subagent or ACP.</step>
+      <step id="subagent-flow-step-child-create">Subagent runtime spawns isolated child and records parent metadata.</step>
+      <step id="subagent-flow-step-gateway-materialize">Gateway `sessions.*` and agent RPC methods materialize session entry/transcript/run.</step>
+      <step id="subagent-flow-step-parent-observe">Parent observes child completion through bounded status/history/wait paths; spawn ack alone is not completion.</step>
+      <step id="subagent-flow-step-timeout-recovery">If RPC times out, parent-visible state must mark spawn failure or unknown, then reconcile session store/run state before retry.</step>
+    </flow>
+
+    <flow id="sessions-spawn-timeout-rca-flow">
+      <step id="spawn-timeout-step-reproduce-parallel">Reproduce with two concurrent topics because failures can be per-session/queue/auth-path specific while another topic keeps running.</step>
+      <step id="spawn-timeout-step-check-rpc-latency">Measure repeated gateway RPC and `/healthz` latency; systemd active and bound port are insufficient.</step>
+      <step id="spawn-timeout-step-correlate-run-state">Correlate parent run, child run, sessions state, transcript timestamps, and gateway logs by session key/run id.</step>
+      <step id="spawn-timeout-step-separate-auth-from-transport">Separate model transport auth failures (`refresh_token_reused`) from gateway transport, Telegram/channel token noise, and session-store state failures.</step>
+      <step id="spawn-timeout-step-check-context-pressure">Inspect serialized hidden tool/session payloads for context overflow or compaction loops that can stall the parent.</step>
+      <step id="spawn-timeout-step-fix-contract">Fix the first broken contract in the path, then add bounded retry/reconciliation and evidence so the parent cannot silently believe a timed-out spawn succeeded.</step>
+    </flow>
+
+    <flow id="model-auth-fallback">
+      <step id="model-fallback-step-resolve-chain">Config/defaults/directives resolve primary provider/model and fallback chain.</step>
+      <step id="model-fallback-step-auth-profile">Auth profile store and provider auth choice decide usable credential source.</step>
+      <step id="model-fallback-step-stream">Provider runtime/transport executes stream.</step>
+      <step id="model-fallback-step-classify">Error classification decides retry, auth rotation, cooldown, or fallback.</step>
+      <step id="model-fallback-step-supported-fallback">Fallback selected model must be supported by active auth mode; live configs must not contain unsupported fallback refs.</step>
+    </flow>
+
+    <flow id="plugin-registration">
+      <step id="plugin-reg-step-manifest">Plugin manifests under `extensions/*/openclaw.plugin.json` define ids, capabilities, setup, channel/provider/runtime metadata.</step>
+      <step id="plugin-reg-step-validate">`src/plugins/discovery/manifest/loader` validates and plans activation.</step>
+      <step id="plugin-reg-step-runtime-load">`src/plugins/runtime/*` loads narrow runtime surfaces and registers provider/channel/tool/hook capabilities.</step>
+      <step id="plugin-reg-step-sdk-boundary">`src/plugin-sdk/*` is the allowed public crossing surface for extension code.</step>
+      <step id="plugin-reg-step-contract-tests">Contract tests under `src/plugins/contracts` guard registry, manifest, SDK, provider, channel, runtime, and boundary invariants.</step>
+    </flow>
+
+    <flow id="config-schema-drift">
+      <step id="config-drift-step-edit">Developer edits config TS types, zod/schema, help, or generated-facing surfaces.</step>
+      <step id="config-drift-step-gen-check">Run `config:schema:gen/check` and `config:docs:gen/check` as required.</step>
+      <step id="config-drift-step-hash-baseline">Generated baseline hashes under `docs/.generated` must match source config contract.</step>
+      <step id="config-drift-step-runtime-acceptance">`loadConfig` must accept intended public keys; live-only local config keys are not source truth unless schema supports them.</step>
+    </flow>
+  </critical-flows>
+
+  <dataflows id="critical-data-movement">
+    <dataflow id="session-dataflow" format="md">
+`channel envelope` -> `deliveryContext` -> `reply pipeline runtime config` -> `agent-command session resolution` -> `session store entry` -> `transcript path/checkpoints` -> `channel delivery/followup`.
+    </dataflow>
+    <dataflow id="subagent-dataflow" format="md">
+`parent transcript/tool call` -> `sessions_spawn request` -> `gateway sessions/agent RPC` -> `child session entry` -> `child transcript/run status` -> `bounded parent observation` -> `parent final synthesis`.
+    </dataflow>
+    <dataflow id="context-dataflow" format="md">
+`visible chat` + `hidden assistant/tool payloads` + `session history` + `system/developer instructions` + `tool schemas` -> `serialized provider payload` -> `token/char estimates` -> `truncate/compact/checkpoint` -> `provider call`.
+    </dataflow>
+    <dataflow id="plugin-dataflow" format="md">
+`manifest metadata` -> `discovery/validation` -> `activation plan` -> `runtime loader` -> `registry/capability` -> `gateway/channel/model/tool execution`.
+    </dataflow>
+    <dataflow id="auth-dataflow" format="md">
+`config/auth profiles/secrets` -> `provider auth resolver` -> `transport credentials` -> `stream execution` -> `error classifier` -> `retry/rotation/cooldown/fallback`.
+    </dataflow>
+  </dataflows>
+
+  <live-fork-hotspots id="live-hotspots-20260415" observedOn="2026-04-15">
+    <hotspot id="context-overflow-compaction">
+      <touchpoints id="context-overflow-touchpoints" format="md">
+- `src/agents/pi-embedded-runner/run/preemptive-compaction.ts`
+- `src/agents/pi-embedded-runner/tool-result-char-estimator.ts`
+- `src/agents/pi-embedded-runner/tool-result-truncation.ts`
+- `src/auto-reply/reply/agent-runner-memory.ts`
+      </touchpoints>
+      <risk id="context-overflow-hidden-serialized-risk">Hidden serialized assistant/tool payloads can exceed visible token estimates; preflight must count serialized block size.</risk>
+      <recent-fix id="context-overflow-recent-fix" commit="1d8c3b5073">Tighten preflight compaction sizing.</recent-fix>
+    </hotspot>
+
+    <hotspot id="subagent-session-stability">
+      <touchpoints id="subagent-session-touchpoints" format="md">
+- `src/agents/tools/sessions-spawn-tool.ts`
+- `src/agents/subagent-registry.ts`
+- `src/gateway/session-utils.ts`
+- `src/config/sessions.ts`
+      </touchpoints>
+      <risk id="subagent-ghost-child-risk">Ghost child handles, stale watchdog children, timed-out spawns, and unbounded status/history payloads can poison parent context and stall parent runs.</risk>
+    </hotspot>
+
+    <hotspot id="gateway-health-vs-event-loop">
+      <touchpoints id="gateway-health-touchpoints" format="md">
+- `src/gateway/server-http.ts`
+- `src/gateway/server/health-state.ts`
+- `src/process/command-queue.ts`
+- `src/auto-reply/reply/queue.ts`
+      </touchpoints>
+      <risk id="gateway-bound-port-not-progress-risk">Port can be bound while health/status and live messages contend for event loop/queues; check response latency and end-to-end session progress, not only active/running.</risk>
+    </hotspot>
+
+    <hotspot id="model-fallback-auth">
+      <touchpoints id="model-fallback-touchpoints" format="md">
+- `src/agents/model-fallback.ts`
+- `src/agents/model-selection.ts`
+- `src/agents/auth-profiles.ts`
+- `src/plugins/provider-openai-codex-oauth.ts`
+      </touchpoints>
+      <risk id="model-fallback-unsupported-auth-risk">Configured fallback refs must be supported by active auth mode; unsupported Codex/OAuth fallback can make live answer generation fail while transport appears up.</risk>
+    </hotspot>
+
+    <hotspot id="rights-and-runtime-owner">
+      <touchpoints id="rights-runtime-touchpoints" format="md">
+- `/home/openclaw/openclaw`
+- `/home/openclaw/.openclaw`
+- `openclaw-gateway.service`
+      </touchpoints>
+      <risk id="rights-root-owned-file-risk">Root-owned workspace/runtime files can break future gateway/session writes even after code is correct.</risk>
+    </hotspot>
+  </live-fork-hotspots>
+
+  <verification-map id="verification-command-map">
+    <gate id="gate-local-dev" command="pnpm check" covers="format-adjacent policy, import cycles, tsgo, lint, auth/channel guards"/>
+    <gate id="gate-build-impact" command="pnpm build" covers="build output, lazy-loading, published surfaces, dynamic import warnings"/>
+    <gate id="gate-unit-default" command="pnpm test" covers="Vitest projects through repo runner"/>
+    <gate id="gate-gateway" command="pnpm test:gateway" covers="gateway protocol/client/server behavior"/>
+    <gate id="gate-contracts" command="pnpm test:contracts" covers="channel and plugin contracts"/>
+    <gate id="gate-config-schema" command="pnpm config:schema:check && pnpm config:docs:check" covers="config schema/docs drift"/>
+    <gate id="gate-plugin-sdk" command="pnpm plugin-sdk:api:check && pnpm plugin-sdk:check-exports" covers="public plugin SDK drift"/>
+    <gate id="gate-protocol" command="pnpm protocol:check" covers="gateway schema and Swift/client generated model drift"/>
+    <gate id="gate-live-codex" command="pnpm test:live:codex-harness" covers="live Codex harness only when live auth is intentionally available"/>
+  </verification-map>
+
+  <navigation-rules id="future-agent-navigation-rules">
+    <rule id="nav-start-with-graph">Read this graph plus `.agent/tasks/openclaw-code-graph-20260415/file-summary.xml` before broad architecture work.</rule>
+    <rule id="nav-use-file-index">Every tracked file is represented in `.agent/tasks/openclaw-code-graph-20260415/file-index.xml`; use that index to jump to concrete source instead of trusting chat memory.</rule>
+    <rule id="nav-no-live-config-as-schema">If a live config key exists, verify repo zod/types/schema before relying on it.</rule>
+    <rule id="nav-session-bugs-by-flow">For session/subagent bugs, inspect reply-pipeline -> sessions tool -> gateway sessions RPC -> session-store -> transcript/checkpoint -> parent observation.</rule>
+    <rule id="nav-overflow-by-payload">For context issues, measure serialized transcript lines and tool-result payloads, not only visible messages.</rule>
+    <rule id="nav-gateway-health-by-latency">For gateway health, test repeated `/healthz` and RPC latency after ready; systemd active is insufficient.</rule>
+    <rule id="nav-auth-vs-channel-noise">Do not confuse channel auth/token noise with model transport auth failures or gateway session timeouts; correlate by run/session ids.</rule>
+    <rule id="nav-fix-contract-not-symptom">When live runs fail, identify the broken contract in this graph and add evidence at that boundary; do not patch around logs with cosmetic scripts.</rule>
+  </navigation-rules>
+</openclaw-code-graph-like>
