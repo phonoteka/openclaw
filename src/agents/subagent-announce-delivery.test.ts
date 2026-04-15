@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   deliverSubagentAnnouncement,
   resolveAnnounceOrigin,
+  runAnnounceDeliveryWithRetry,
   __testing,
 } from "./subagent-announce-delivery.js";
 
@@ -118,5 +119,32 @@ describe("deliverSubagentAnnouncement bootstrap context", () => {
     expect(directAgentCall?.expectFinal).toBe(false);
     expect(directAgentCall?.params?.bootstrapContextMode).toBe("lightweight");
     expect(directAgentCall?.params?.bootstrapContextRunKind).toBe("default");
+  });
+});
+
+describe("runAnnounceDeliveryWithRetry", () => {
+  it("treats session-store lock timeouts as transient announce delivery failures", async () => {
+    try {
+      vi.stubEnv("OPENCLAW_TEST_FAST", "1");
+      const run = vi
+        .fn<() => Promise<string>>()
+        .mockRejectedValueOnce(
+          new Error(
+            "timeout waiting for session store lock: /home/openclaw/.openclaw/agents/plastinka/sessions/sessions.json",
+          ),
+        )
+        .mockResolvedValue("delivered");
+
+      await expect(
+        runAnnounceDeliveryWithRetry({
+          operation: "completion direct agent call",
+          run,
+        }),
+      ).resolves.toBe("delivered");
+
+      expect(run).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
