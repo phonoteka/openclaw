@@ -220,6 +220,7 @@ describe("subagent liveness watchdog", () => {
           spawnedBy: "agent:main:main",
         },
       },
+      now: NOW,
     });
 
     const actions = planSubagentLivenessWatchdogActions({
@@ -238,6 +239,56 @@ describe("subagent liveness watchdog", () => {
         controllerSessionKey: "agent:main:main",
         providerId: "session-store",
         subjectId: "agent:main:subagent:diagnostic",
+      },
+    ]);
+  });
+
+  it("does not resurrect stale session-store-only children as active runs", () => {
+    const inputs = buildOpenClawSubagentSupervisorInputs({
+      registryRuns: [],
+      sessions: {
+        "agent:main:subagent:ghost": {
+          sessionId: "sess-ghost",
+          updatedAt: NOW - 48 * 60 * 60_000,
+          startedAt: NOW - 48 * 60 * 60_000,
+          spawnedBy: "agent:main:main",
+        },
+      },
+      policy: { sessionFallbackMaxAgeSeconds: 6 * 60 * 60 },
+      now: NOW,
+    });
+
+    expect(inputs.runs).toEqual([]);
+    expect(inputs.annotationsByRunId).not.toHaveProperty("session:agent:main:subagent:ghost");
+  });
+
+  it("keeps recent session-store fallback rows eligible for watchdog planning", () => {
+    const inputs = buildOpenClawSubagentSupervisorInputs({
+      registryRuns: [],
+      sessions: {
+        "agent:main:subagent:recent": {
+          sessionId: "sess-recent",
+          updatedAt: NOW - 20 * 60_000,
+          startedAt: NOW - 20 * 60_000,
+          spawnedBy: "agent:main:main",
+        },
+      },
+      policy: { sessionFallbackMaxAgeSeconds: 6 * 60 * 60 },
+      now: NOW,
+    });
+
+    const actions = planSubagentLivenessWatchdogActions({
+      runs: inputs.runs,
+      annotationsByRunId: inputs.annotationsByRunId,
+      policy: { enabled: true },
+      now: NOW,
+    });
+
+    expect(actions).toMatchObject([
+      {
+        kind: "soft_prompt_child",
+        runId: "session:agent:main:subagent:recent",
+        providerId: "session-store",
       },
     ]);
   });

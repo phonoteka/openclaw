@@ -90,7 +90,7 @@ describe("subagent liveness watchdog runner", () => {
       deps: {
         now: () => NOW,
         loadRuns: () => [registryRun],
-        loadSupervisorInputs: ({ registryRuns }) =>
+        loadSupervisorInputs: ({ registryRuns, policy, now }) =>
           buildOpenClawSubagentSupervisorInputs({
             registryRuns,
             sessions: {
@@ -102,6 +102,8 @@ describe("subagent liveness watchdog runner", () => {
                 spawnedBy: "agent:main:main",
               },
             },
+            policy,
+            now,
           }),
         loadState: createEmptySubagentLivenessWatchdogState,
         saveState: vi.fn(),

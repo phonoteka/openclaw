@@ -27,6 +27,8 @@ export type SubagentLivenessWatchdogRunnerDeps = {
   loadSupervisorInputs?: (params: {
     cfg: OpenClawConfig;
     registryRuns: SubagentRunRecord[];
+    policy: SubagentLivenessWatchdogPolicy | undefined;
+    now: number;
   }) => OpenClawSubagentSupervisorInputs | Promise<OpenClawSubagentSupervisorInputs>;
   loadState?: () => SubagentLivenessWatchdogState;
   saveState?: (state: SubagentLivenessWatchdogState) => void;
@@ -111,14 +113,15 @@ export async function runSubagentLivenessWatchdogOnce(params: {
   const deps = params.deps ?? {};
   const now = deps.now?.() ?? Date.now();
   const registryRuns = deps.loadRuns?.() ?? Array.from(loadSubagentRegistryFromDisk().values());
+  const policy = params.policy ?? params.cfg.agents?.defaults?.subagents?.watchdog;
   const supervisorInputs = deps.loadSupervisorInputs
-    ? await deps.loadSupervisorInputs({ cfg: params.cfg, registryRuns })
-    : await buildDefaultOpenClawSubagentSupervisorInputs(params.cfg, registryRuns);
+    ? await deps.loadSupervisorInputs({ cfg: params.cfg, registryRuns, policy, now })
+    : await buildDefaultOpenClawSubagentSupervisorInputs(params.cfg, registryRuns, policy, now);
   let state = deps.loadState?.() ?? loadSubagentLivenessWatchdogStateFromDisk();
   const planned = planSubagentLivenessWatchdogActions({
     runs: supervisorInputs.runs,
     state,
-    policy: params.policy ?? params.cfg.agents?.defaults?.subagents?.watchdog,
+    policy,
     annotationsByRunId: {
       ...supervisorInputs.annotationsByRunId,
       ...params.annotationsByRunId,
@@ -202,6 +205,8 @@ async function executeSubagentLivenessWatchdogAction(params: {
 async function buildDefaultOpenClawSubagentSupervisorInputs(
   cfg: OpenClawConfig,
   registryRuns: SubagentRunRecord[],
+  policy: SubagentLivenessWatchdogPolicy | undefined,
+  now: number,
 ): Promise<OpenClawSubagentSupervisorInputs> {
   const sessions = loadCombinedSessionStoreForGateway(cfg).store;
   const lockObservationsBySessionKey = await buildSessionLockObservations(sessions);
@@ -209,6 +214,8 @@ async function buildDefaultOpenClawSubagentSupervisorInputs(
     registryRuns,
     sessions,
     lockObservationsBySessionKey,
+    policy,
+    now,
   });
 }
 

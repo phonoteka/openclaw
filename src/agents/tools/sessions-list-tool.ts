@@ -37,6 +37,8 @@ const SessionsListToolSchema = Type.Object({
   messageLimit: Type.Optional(Type.Number({ minimum: 0 })),
 });
 
+const MAX_CHILD_SESSIONS_IN_LIST = 20;
+
 type GatewayCaller = typeof callGateway;
 
 function readSessionRunStatus(value: unknown): SessionRunStatus | undefined {
@@ -80,7 +82,7 @@ export function createSessionsListTool(opts?: {
         ?.map((value) => normalizeOptionalLowercaseString(value))
         .filter((value): value is string => Boolean(value));
       const allowedKindsList = (kindsRaw ?? []).filter((value) =>
-        ["main", "group", "cron", "hook", "node", "other"].includes(value),
+        ["main", "group", "cron", "hook", "node", "subagent", "other"].includes(value),
       );
       const allowedKinds = allowedKindsList.length ? new Set(allowedKindsList) : undefined;
 
@@ -215,6 +217,14 @@ export function createSessionsListTool(opts?: {
           }
         }
 
+        const childSessionsRaw = Array.isArray(entry.childSessions)
+          ? entry.childSessions.filter((value): value is string => typeof value === "string")
+          : [];
+        const childSessionsTrimmed =
+          childSessionsRaw.length > MAX_CHILD_SESSIONS_IN_LIST
+            ? childSessionsRaw.slice(-MAX_CHILD_SESSIONS_IN_LIST)
+            : childSessionsRaw;
+
         const row: SessionListRow = {
           key: displayKey,
           kind,
@@ -265,17 +275,18 @@ export function createSessionsListTool(opts?: {
           startedAt: typeof entry.startedAt === "number" ? entry.startedAt : undefined,
           endedAt: typeof entry.endedAt === "number" ? entry.endedAt : undefined,
           runtimeMs: typeof entry.runtimeMs === "number" ? entry.runtimeMs : undefined,
-          childSessions: Array.isArray(entry.childSessions)
-            ? entry.childSessions
-                .filter((value): value is string => typeof value === "string")
-                .map((value) =>
-                  resolveDisplaySessionKey({
-                    key: value,
-                    alias,
-                    mainKey,
-                  }),
-                )
+          childSessions: childSessionsTrimmed.length
+            ? childSessionsTrimmed.map((value) =>
+                resolveDisplaySessionKey({
+                  key: value,
+                  alias,
+                  mainKey,
+                }),
+              )
             : undefined,
+          childSessionCount: childSessionsRaw.length || undefined,
+          childSessionsTruncated:
+            childSessionsRaw.length > MAX_CHILD_SESSIONS_IN_LIST ? true : undefined,
           thinkingLevel: readStringValue(entry.thinkingLevel),
           fastMode: typeof entry.fastMode === "boolean" ? entry.fastMode : undefined,
           verboseLevel: readStringValue(entry.verboseLevel),

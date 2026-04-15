@@ -374,6 +374,8 @@ export type AgentDefaultsConfig = {
       maxAbortCyclesPerRun?: number;
       /** Cooldown for repeated controller nudges/escalations on the same run. Default: 10800. */
       controllerNudgeCooldownSeconds?: number;
+      /** Maximum age for session-store-only active fallback rows. Default: 21600. */
+      sessionFallbackMaxAgeSeconds?: number;
     };
     /** Gateway timeout in ms for sub-agent announce delivery calls (default: 90000). */
     announceTimeoutMs?: number;

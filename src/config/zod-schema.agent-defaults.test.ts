@@ -33,12 +33,14 @@ describe("agent defaults schema", () => {
           orphanTimeoutSeconds: 3600,
           maxAbortCyclesPerRun: 2,
           controllerNudgeCooldownSeconds: 10800,
+          sessionFallbackMaxAgeSeconds: 21600,
         },
       },
     })!;
 
     expect(result.subagents?.watchdog?.enabled).toBe(true);
     expect(result.subagents?.watchdog?.maxAbortCyclesPerRun).toBe(2);
+    expect(result.subagents?.watchdog?.sessionFallbackMaxAgeSeconds).toBe(21600);
   });
 
   it("accepts videoGenerationModel", () => {

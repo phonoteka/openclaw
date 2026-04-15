@@ -14,6 +14,7 @@ export const DEFAULT_SUBAGENT_LIVENESS_WATCHDOG_POLICY = {
   orphanTimeoutSeconds: 60 * 60,
   maxAbortCyclesPerRun: 2,
   controllerNudgeCooldownSeconds: 3 * 60 * 60,
+  sessionFallbackMaxAgeSeconds: 6 * 60 * 60,
 } as const;
 
 export type SubagentLivenessWatchdogPolicy = {
@@ -23,6 +24,7 @@ export type SubagentLivenessWatchdogPolicy = {
   orphanTimeoutSeconds?: number;
   maxAbortCyclesPerRun?: number;
   controllerNudgeCooldownSeconds?: number;
+  sessionFallbackMaxAgeSeconds?: number;
 };
 
 export type ResolvedSubagentLivenessWatchdogPolicy = Required<SubagentLivenessWatchdogPolicy>;
@@ -148,6 +150,10 @@ export function resolveSubagentLivenessWatchdogPolicy(
     controllerNudgeCooldownSeconds: normalizeNonNegativeSeconds(
       policy?.controllerNudgeCooldownSeconds,
       DEFAULT_SUBAGENT_LIVENESS_WATCHDOG_POLICY.controllerNudgeCooldownSeconds,
+    ),
+    sessionFallbackMaxAgeSeconds: normalizeNonNegativeSeconds(
+      policy?.sessionFallbackMaxAgeSeconds,
+      DEFAULT_SUBAGENT_LIVENESS_WATCHDOG_POLICY.sessionFallbackMaxAgeSeconds,
     ),
   };
 }
@@ -366,7 +372,11 @@ export function buildOpenClawSubagentSupervisorInputs(params: {
     string,
     OpenClawSubagentSupervisorSidecarObservation[] | undefined
   >;
+  policy?: SubagentLivenessWatchdogPolicy;
+  now?: number;
 }): OpenClawSubagentSupervisorInputs {
+  const policy = resolveSubagentLivenessWatchdogPolicy(params.policy);
+  const now = params.now ?? Date.now();
   const registryRuns = params.registryRuns ?? [];
   const runs: SubagentRunRecord[] = [...registryRuns];
   const annotationsByRunId: Record<string, SubagentLivenessWatchdogRunAnnotation> = {};
@@ -389,6 +399,11 @@ export function buildOpenClawSubagentSupervisorInputs(params: {
     if (annotationsByRunId[runId]?.operationalState === "paused") {
       continue;
     }
+    const operationalState =
+      annotationsByRunId[runId]?.operationalState ?? resolveSessionOperationalState(entry);
+    if (!isSessionStoreFallbackFreshEnough({ entry, now, policy })) {
+      continue;
+    }
     runs.push(
       buildSubagentRunFromSessionEntry({
         runId,
@@ -407,8 +422,7 @@ export function buildOpenClawSubagentSupervisorInputs(params: {
       terminal: annotationsByRunId[runId]?.terminal ?? params.terminalObservationsByRunId?.[runId],
       sidecars:
         annotationsByRunId[runId]?.sidecars ?? params.sidecarObservationsByRunId?.[runId] ?? [],
-      operationalState:
-        annotationsByRunId[runId]?.operationalState ?? resolveSessionOperationalState(entry),
+      operationalState,
       requiresParentFollowup:
         annotationsByRunId[runId]?.requiresParentFollowup ??
         resolveSessionRequiresParentFollowup(entry),
@@ -503,6 +517,26 @@ function resolveSessionOperationalState(
 
 function resolveSessionRequiresParentFollowup(entry: Partial<SessionEntry>): boolean {
   return resolveSessionOperationalState(entry) === "terminal" && typeof entry.endedAt === "number";
+}
+
+function isSessionStoreFallbackFreshEnough(params: {
+  entry: Partial<SessionEntry>;
+  now: number;
+  policy: ResolvedSubagentLivenessWatchdogPolicy;
+}): boolean {
+  const lastActivityAt = resolveSessionStoreFallbackActivityAt(params.entry);
+  if (typeof lastActivityAt !== "number") {
+    return false;
+  }
+  const maxAgeMs = params.policy.sessionFallbackMaxAgeSeconds * 1_000;
+  return Math.max(0, params.now - lastActivityAt) <= maxAgeMs;
+}
+
+function resolveSessionStoreFallbackActivityAt(entry: Partial<SessionEntry>): number | undefined {
+  const values = [entry.updatedAt, entry.startedAt, entry.endedAt].filter(
+    (value): value is number => typeof value === "number" && Number.isFinite(value) && value > 0,
+  );
+  return values.length ? Math.max(...values) : undefined;
 }
 
 function buildSubagentRunFromSessionEntry(params: {

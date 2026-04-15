@@ -71,6 +71,72 @@ describe("sessions-list-tool", () => {
     });
   });
 
+  it("classifies and filters subagent sessions explicitly", async () => {
+    mocks.gatewayCall.mockResolvedValue({
+      path: "/tmp/sessions.json",
+      sessions: [
+        {
+          key: "agent:main:subagent:worker",
+          kind: "direct",
+          sessionId: "sess-subagent-worker",
+          spawnedBy: "agent:main:main",
+        },
+        {
+          key: "agent:main:dashboard:child",
+          kind: "direct",
+          sessionId: "sess-dashboard-child",
+        },
+      ],
+    });
+
+    const tool = createSessionsListTool({ config: {} as never });
+    const result = await tool.execute("call-subagent-filter", { kinds: ["subagent"] });
+    const details = result.details as {
+      sessions?: Array<{ key?: string; kind?: string; channel?: string }>;
+    };
+
+    expect(details.sessions).toHaveLength(1);
+    expect(details.sessions?.[0]).toMatchObject({
+      key: "agent:main:subagent:worker",
+      kind: "subagent",
+      channel: "internal",
+    });
+  });
+
+  it("bounds childSessions in list rows and exposes the original count", async () => {
+    const childSessions = Array.from(
+      { length: 25 },
+      (_, index) => `agent:main:subagent:worker-${index + 1}`,
+    );
+    mocks.gatewayCall.mockResolvedValue({
+      path: "/tmp/sessions.json",
+      sessions: [
+        {
+          key: "agent:main:telegram:topic:1",
+          kind: "group",
+          sessionId: "sess-topic",
+          childSessions,
+        },
+      ],
+    });
+
+    const tool = createSessionsListTool({ config: {} as never });
+    const result = await tool.execute("call-child-cap", {});
+    const details = result.details as {
+      sessions?: Array<{
+        childSessions?: string[];
+        childSessionCount?: number;
+        childSessionsTruncated?: boolean;
+      }>;
+    };
+
+    expect(details.sessions?.[0]?.childSessions).toHaveLength(20);
+    expect(details.sessions?.[0]?.childSessions?.[0]).toBe("agent:main:subagent:worker-6");
+    expect(details.sessions?.[0]?.childSessions?.at(-1)).toBe("agent:main:subagent:worker-25");
+    expect(details.sessions?.[0]?.childSessionCount).toBe(25);
+    expect(details.sessions?.[0]?.childSessionsTruncated).toBe(true);
+  });
+
   it("keeps deliveryContext.threadId in sessions_list results", async () => {
     mocks.gatewayCall.mockImplementation(async (opts: unknown) => {
       const request = opts as { method?: string };

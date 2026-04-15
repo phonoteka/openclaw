@@ -241,6 +241,7 @@ export const AgentDefaultsSchema = z
             orphanTimeoutSeconds: z.number().int().min(0).optional(),
             maxAbortCyclesPerRun: z.number().int().min(0).optional(),
             controllerNudgeCooldownSeconds: z.number().int().min(0).optional(),
+            sessionFallbackMaxAgeSeconds: z.number().int().min(0).optional(),
           })
           .strict()
           .optional(),

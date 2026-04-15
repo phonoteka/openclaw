@@ -37,7 +37,7 @@ import { loadConfig } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeOptionalString } from "../../shared/string-coerce.js";
 
-export type SessionKind = "main" | "group" | "cron" | "hook" | "node" | "other";
+export type SessionKind = "main" | "group" | "cron" | "hook" | "node" | "subagent" | "other";
 
 export type SessionListDeliveryContext = {
   channel?: string;
@@ -72,6 +72,8 @@ export type SessionListRow = {
   endedAt?: number;
   runtimeMs?: number;
   childSessions?: string[];
+  childSessionCount?: number;
+  childSessionsTruncated?: boolean;
   thinkingLevel?: string;
   fastMode?: boolean;
   verboseLevel?: string;
@@ -124,6 +126,9 @@ export function classifySessionKind(params: {
   if (key.startsWith("node-") || key.startsWith("node:")) {
     return "node";
   }
+  if (key.includes(":subagent:") || key.startsWith("subagent:")) {
+    return "subagent";
+  }
   if (params.gatewayKind === "group") {
     return "group";
   }
@@ -139,7 +144,12 @@ export function deriveChannel(params: {
   channel?: string | null;
   lastChannel?: string | null;
 }): string {
-  if (params.kind === "cron" || params.kind === "hook" || params.kind === "node") {
+  if (
+    params.kind === "cron" ||
+    params.kind === "hook" ||
+    params.kind === "node" ||
+    params.kind === "subagent"
+  ) {
     return "internal";
   }
   const channel = normalizeOptionalString(params.channel ?? undefined);
