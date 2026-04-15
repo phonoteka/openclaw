@@ -56,6 +56,34 @@ describe("preemptive-compaction", () => {
     expect(larger).toBeGreaterThan(smaller);
   });
 
+  it("counts serialized assistant payloads that tokenizer estimates can miss", () => {
+    const hiddenAssistantPayload = {
+      role: "assistant",
+      content: [
+        {
+          type: "thinking",
+          thinking: "",
+          thinkingSignature: JSON.stringify({
+            encrypted_content: "x".repeat(80_000),
+          }),
+        },
+      ],
+      timestamp: timestamp++,
+    } as unknown as AgentMessage;
+
+    const result = shouldPreemptivelyCompactBeforePrompt({
+      messages: [hiddenAssistantPayload],
+      systemPrompt: "sys",
+      prompt: "hello",
+      contextTokenBudget: 16_000,
+      reserveTokens: 2_000,
+    });
+
+    expect(result.shouldCompact).toBe(true);
+    expect(result.route).toBe("compact_only");
+    expect(result.estimatedPromptTokens).toBeGreaterThan(result.promptBudgetBeforeReserve);
+  });
+
   it("requests preemptive compaction when the reserve-based prompt budget would be exceeded", () => {
     const result = shouldPreemptivelyCompactBeforePrompt({
       messages: [makeAssistantHistory(verboseHistory)],

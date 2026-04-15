@@ -29,6 +29,15 @@ function estimateUnknownChars(value: unknown): number {
   }
 }
 
+function estimateSerializedChars(value: unknown): number {
+  try {
+    const serialized = JSON.stringify(value);
+    return typeof serialized === "string" ? serialized.length : 0;
+  } catch {
+    return 256;
+  }
+}
+
 export function isToolResultMessage(msg: AgentMessage): boolean {
   const role = (msg as { role?: unknown }).role;
   const type = (msg as { type?: unknown }).type;
@@ -101,19 +110,22 @@ function estimateMessageChars(msg: AgentMessage): number {
           thinking?: unknown;
           arguments?: unknown;
         };
+        const serializedBlockChars = estimateSerializedChars(block);
+        let semanticChars = 0;
         if (typed.type === "text" && typeof typed.text === "string") {
-          chars += typed.text.length;
+          semanticChars = typed.text.length;
         } else if (typed.type === "thinking" && typeof typed.thinking === "string") {
-          chars += typed.thinking.length;
+          semanticChars = typed.thinking.length;
         } else if (typed.type === "toolCall") {
           try {
-            chars += JSON.stringify(typed.arguments ?? {}).length;
+            semanticChars = JSON.stringify(typed.arguments ?? {}).length;
           } catch {
-            chars += 128;
+            semanticChars = 128;
           }
         } else {
-          chars += estimateUnknownChars(block);
+          semanticChars = estimateUnknownChars(block);
         }
+        chars += Math.max(semanticChars, serializedBlockChars);
       }
     }
     return chars;

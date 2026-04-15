@@ -1,13 +1,19 @@
 import type { AgentMessage } from "@mariozechner/pi-agent-core";
 import { estimateTokens } from "@mariozechner/pi-coding-agent";
 import { SAFETY_MARGIN, estimateMessagesTokens } from "../../compaction.js";
+import {
+  CHARS_PER_TOKEN_ESTIMATE,
+  createMessageCharEstimateCache,
+  estimateContextChars,
+  estimateMessageCharsCached,
+} from "../tool-result-char-estimator.js";
 import { estimateToolResultReductionPotential } from "../tool-result-truncation.js";
 import type { PreemptiveCompactionRoute } from "./preemptive-compaction.types.js";
 
 export const PREEMPTIVE_OVERFLOW_ERROR_TEXT =
   "Context overflow: prompt too large for the model (precheck).";
 
-const ESTIMATED_CHARS_PER_TOKEN = 4;
+const ESTIMATED_CHARS_PER_TOKEN = CHARS_PER_TOKEN_ESTIMATE;
 const TRUNCATION_ROUTE_BUFFER_TOKENS = 512;
 const MIN_PROMPT_BUDGET_TOKENS = 8_000;
 const MIN_PROMPT_BUDGET_RATIO = 0.5;
@@ -30,10 +36,19 @@ export function estimatePrePromptTokens(params: {
   }
   syntheticMessages.push({ role: "user", content: prompt, timestamp: 0 } as AgentMessage);
 
-  const estimated =
+  const tokenEstimated =
     estimateMessagesTokens(messages) +
     syntheticMessages.reduce((sum, message) => sum + estimateTokens(message), 0);
-  return Math.max(0, Math.ceil(estimated * SAFETY_MARGIN));
+  const charEstimateCache = createMessageCharEstimateCache();
+  const charEstimated = Math.ceil(
+    (estimateContextChars(messages, charEstimateCache) +
+      syntheticMessages.reduce(
+        (sum, message) => sum + estimateMessageCharsCached(message, charEstimateCache),
+        0,
+      )) /
+      ESTIMATED_CHARS_PER_TOKEN,
+  );
+  return Math.max(0, Math.ceil(Math.max(tokenEstimated, charEstimated) * SAFETY_MARGIN));
 }
 
 export function shouldPreemptivelyCompactBeforePrompt(params: {
