@@ -170,6 +170,7 @@
         <contract id="session-transcript-cache-contract">Transcript rewrite/compaction must preserve recent prompt-cache stability when possible.</contract>
         <contract id="session-child-lifecycle-contract">Child session metadata must distinguish spawned, running, failed, completed, stale, and orphaned states well enough for parent recovery.</contract>
         <contract id="session-output-bounds-contract">History/status payloads exposed to parent runs must be bounded and summarized to avoid poisoning parent context.</contract>
+        <contract id="session-store-lock-absolute-deadline-contract">Session-store lock timeouts include time spent waiting in the in-process queue; queued work must expire before acquiring the file lock when its absolute deadline is already passed.</contract>
       </contracts>
     </module>
 
@@ -298,7 +299,9 @@
         <contract id="subagent-ack-not-completion-contract">Spawn acknowledgement is not completion; completion requires child status/final output/evidence.</contract>
         <contract id="subagent-bounded-polling-contract">Subagent polling must be bounded; system prompt warns against tight sessions_list/history loops.</contract>
         <contract id="subagent-timeout-visible-contract">A failed spawn with gateway timeout is a visible parent failure state and must not masquerade as a successful child start.</contract>
+        <contract id="subagent-spawn-setup-timeout-contract">`sessions_spawn` setup RPCs use bounded but lock-pressure-tolerant timeouts: session mutation calls must outlive normal session-store queue spikes, while child agent start keeps a shorter bounded wait.</contract>
         <contract id="subagent-stale-child-recovery-contract">Stale or orphaned children require deterministic reconciliation against session store and run state.</contract>
+        <contract id="subagent-watchdog-state-retention-contract">Subagent watchdog state retains only active runs and terminal children that require parent follow-up; ordinary terminal session-store fallback children must prune stale watchdog entries.</contract>
       </contracts>
     </module>
 
@@ -582,8 +585,11 @@
 - `src/agents/subagent-registry.ts`
 - `src/gateway/session-utils.ts`
 - `src/config/sessions.ts`
+- `src/config/sessions/store.ts`
       </touchpoints>
       <risk id="subagent-ghost-child-risk">Ghost child handles, stale watchdog children, timed-out spawns, and unbounded status/history payloads can poison parent context and stall parent runs.</risk>
+      <recent-fix id="subagent-spawn-lock-timeout-recent-fix" commit="c6d570bf97">Sessions_spawn setup now gives session mutation RPCs a 90s bounded timeout, child agent start a 30s bounded timeout, and session-store locks carry absolute deadlines across queue wait time.</recent-fix>
+      <recent-fix id="subagent-watchdog-terminal-prune-recent-fix" commit="current-change">Watchdog retention now drops normal terminal session-store fallback children instead of keeping stale soft-prompt state for completed subagents.</recent-fix>
     </hotspot>
 
     <hotspot id="gateway-health-vs-event-loop">

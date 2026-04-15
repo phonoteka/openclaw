@@ -122,7 +122,7 @@ export async function runSubagentLivenessWatchdogOnce(params: {
   let state = deps.loadState?.() ?? loadSubagentLivenessWatchdogStateFromDisk();
   state = pruneSubagentLivenessWatchdogState(
     state,
-    supervisorInputs.runs.map((run) => run.runId ?? ""),
+    resolveStateRetainedRunIds(supervisorInputs),
     now,
   );
   const planned = planSubagentLivenessWatchdogActions({
@@ -163,6 +163,23 @@ export async function runSubagentLivenessWatchdogOnce(params: {
   (deps.saveState ?? saveSubagentLivenessWatchdogStateToDisk)(state);
 
   return { planned, executed, errors, state };
+}
+
+function resolveStateRetainedRunIds(inputs: OpenClawSubagentSupervisorInputs): string[] {
+  return inputs.runs
+    .filter((run) => {
+      const runId = run.runId?.trim();
+      if (!runId) {
+        return false;
+      }
+      const annotation = inputs.annotationsByRunId[runId];
+      if (annotation?.operationalState === "terminal" || run.endedAt) {
+        return annotation?.requiresParentFollowup === true;
+      }
+      return true;
+    })
+    .map((run) => run.runId?.trim() ?? "")
+    .filter(Boolean);
 }
 
 async function executeSubagentLivenessWatchdogAction(params: {

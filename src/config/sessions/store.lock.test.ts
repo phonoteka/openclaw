@@ -27,12 +27,16 @@ describe("withSessionStoreLock", () => {
       timeoutMs: 10_000,
     });
 
-    expect(acquireSessionWriteLockMock).toHaveBeenCalledWith({
-      sessionFile: "/tmp/openclaw-store.json",
-      timeoutMs: 10_000,
-      staleMs: 30_000,
-      maxHoldMs: 15_000,
-    });
+    expect(acquireSessionWriteLockMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionFile: "/tmp/openclaw-store.json",
+        staleMs: 30_000,
+        maxHoldMs: 15_000,
+      }),
+    );
+    const [{ timeoutMs }] = acquireSessionWriteLockMock.mock.calls[0] ?? [{}];
+    expect(timeoutMs).toBeGreaterThanOrEqual(9_900);
+    expect(timeoutMs).toBeLessThanOrEqual(10_000);
   });
 
   it("leaves the session lock hold time unset when store locking has no timeout", async () => {
@@ -59,11 +63,9 @@ describe("withSessionStoreLock", () => {
       },
       { timeoutMs: 1_000 },
     );
-    const second = withSessionStoreLockForTest(
-      "/tmp/openclaw-store.json",
-      async () => "second",
-      { timeoutMs: 1 },
-    );
+    const second = withSessionStoreLockForTest("/tmp/openclaw-store.json", async () => "second", {
+      timeoutMs: 1,
+    });
 
     await new Promise((resolve) => setTimeout(resolve, 10));
     releaseFirst?.();

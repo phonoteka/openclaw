@@ -539,8 +539,10 @@ function resolveSessionOperationalState(
   }
 }
 
-function resolveSessionRequiresParentFollowup(entry: Partial<SessionEntry>): boolean {
-  return resolveSessionOperationalState(entry) === "terminal" && typeof entry.endedAt === "number";
+function resolveSessionRequiresParentFollowup(_entry: Partial<SessionEntry>): boolean {
+  // Session-store terminal timestamps are completion evidence, not a parent follow-up request.
+  // Follow-up retention is explicit provider/annotation truth.
+  return false;
 }
 
 function isSessionStoreFallbackFreshEnough(params: {

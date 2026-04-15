@@ -162,6 +162,43 @@ describe("subagent liveness watchdog runner", () => {
     expect(Object.keys(result.state.runs)).toEqual(["run-1"]);
   });
 
+  it("prunes watchdog state for terminal session-store fallback children", async () => {
+    const childSessionKey = "agent:worker:subagent:done-child";
+    const state = createEmptySubagentLivenessWatchdogState();
+    state.runs[`session:${childSessionKey}`] = {
+      softPromptedAt: NOW - 1_000,
+      lastActionKind: "soft_prompt_child",
+    };
+
+    const result = await runSubagentLivenessWatchdogOnce({
+      cfg: { agents: { defaults: { subagents: { watchdog: { enabled: true } } } } },
+      deps: {
+        now: () => NOW,
+        loadRuns: () => [],
+        loadSupervisorInputs: ({ registryRuns, policy, now }) =>
+          buildOpenClawSubagentSupervisorInputs({
+            registryRuns,
+            sessions: {
+              [childSessionKey]: {
+                sessionId: "sess-done-child",
+                updatedAt: NOW - 1_000,
+                endedAt: NOW - 2_000,
+                status: "done",
+                spawnedBy: "agent:main:telegram:topic:1",
+              },
+            },
+            policy,
+            now,
+          }),
+        loadState: () => state,
+        saveState: vi.fn(),
+      },
+    });
+
+    expect(result.planned).toEqual([]);
+    expect(result.state.runs).toEqual({});
+  });
+
   it("merges registry runs with session-level spawned children", async () => {
     const sendSession = vi.fn(async () => {});
     const registryRun = makeRun({ runId: "fresh-registry-run", createdAt: NOW - 1_000 });
