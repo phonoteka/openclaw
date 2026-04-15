@@ -82,6 +82,7 @@ export function buildGatewayStatusWarnings(params: {
   const degradedScopeLimited = params.probed.filter((entry) =>
     isScopeLimitedProbeFailure(entry.probe),
   );
+  const degradedDetails = params.probed.filter((entry) => Boolean(entry.probe.detailError));
   const warnings: GatewayStatusWarning[] = [];
   if (params.sshTarget && !params.sshTunnelStarted) {
     warnings.push({
@@ -126,6 +127,13 @@ export function buildGatewayStatusWarnings(params: {
       targetIds: [result.target.id],
     });
   }
+  for (const result of degradedDetails) {
+    warnings.push({
+      code: "probe_detail_unavailable",
+      message: `Gateway is reachable, but probe details are incomplete: ${result.probe.detailError}`,
+      targetIds: [result.target.id],
+    });
+  }
   return warnings;
 }
 
@@ -141,7 +149,9 @@ export function writeGatewayStatusJson(params: {
   primaryTargetId: string | null;
 }) {
   const reachable = params.probed.filter((entry) => isProbeReachable(entry.probe));
-  const degraded = params.probed.some((entry) => isScopeLimitedProbeFailure(entry.probe));
+  const degraded = params.probed.some(
+    (entry) => isScopeLimitedProbeFailure(entry.probe) || Boolean(entry.probe.detailError),
+  );
   writeRuntimeJson(params.runtime, {
     ok: reachable.length > 0,
     degraded,
@@ -168,6 +178,7 @@ export function writeGatewayStatusJson(params: {
         scopeLimited: isScopeLimitedProbeFailure(entry.probe),
         latencyMs: entry.probe.connectLatencyMs,
         error: entry.probe.error,
+        detailError: entry.probe.detailError ?? null,
         close: entry.probe.close,
       },
       self: entry.self,

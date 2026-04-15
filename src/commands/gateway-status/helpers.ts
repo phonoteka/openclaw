@@ -284,7 +284,11 @@ export function renderProbeSummaryLine(probe: GatewayProbeResult, rich: boolean)
   if (probe.ok) {
     const latency =
       typeof probe.connectLatencyMs === "number" ? `${probe.connectLatencyMs}ms` : "unknown";
-    return `${colorize(rich, theme.success, "Connect: ok")} (${latency}) · ${colorize(rich, theme.success, "RPC: ok")}`;
+    const detail = probe.detailError ? ` - ${probe.detailError}` : "";
+    const rpcStatus = probe.detailError
+      ? colorize(rich, theme.warn, "RPC: degraded")
+      : colorize(rich, theme.success, "RPC: ok");
+    return `${colorize(rich, theme.success, "Connect: ok")} (${latency}) · ${rpcStatus}${detail}`;
   }
 
   const detail = probe.error ? ` - ${probe.error}` : "";

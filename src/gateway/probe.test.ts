@@ -5,6 +5,7 @@ const gatewayClientState = vi.hoisted(() => ({
   requests: [] as string[],
   startMode: "hello" as "hello" | "close",
   close: { code: 1008, reason: "pairing required" },
+  hangMethods: new Set<string>(),
 }));
 
 const deviceIdentityState = vi.hoisted(() => ({
@@ -43,6 +44,9 @@ class MockGatewayClient {
 
   async request(method: string): Promise<unknown> {
     gatewayClientState.requests.push(method);
+    if (gatewayClientState.hangMethods.has(method)) {
+      return await new Promise(() => {});
+    }
     if (method === "system-presence") {
       return [];
     }
@@ -70,6 +74,7 @@ describe("probeGateway", () => {
     deviceIdentityState.throwOnLoad = false;
     gatewayClientState.startMode = "hello";
     gatewayClientState.close = { code: 1008, reason: "pairing required" };
+    gatewayClientState.hangMethods.clear();
   });
 
   it("clamps probe timeout to timer-safe bounds", () => {
@@ -170,6 +175,20 @@ describe("probeGateway", () => {
     expect(result.health).toBeNull();
     expect(result.status).toBeNull();
     expect(result.configSnapshot).toBeNull();
+  });
+
+  it("keeps the gateway reachable when detail RPCs time out after hello", async () => {
+    gatewayClientState.hangMethods.add("health");
+
+    const result = await probeGateway({
+      url: "ws://127.0.0.1:18789",
+      timeoutMs: 250,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.error).toBeNull();
+    expect(result.detailError).toBe("detail timeout");
+    expect(result.connectLatencyMs).toEqual(expect.any(Number));
   });
 
   it("passes through tls fingerprints for secure daemon probes", async () => {

@@ -71,6 +71,7 @@ const mocks = vi.hoisted(() => {
               reason: "self",
               host: "local",
               ip: "127.0.0.1",
+              version: "test",
               sourceRoot: "/repo/local-openclaw",
               gitCommit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
               gitDirty: "false",
@@ -114,6 +115,7 @@ const mocks = vi.hoisted(() => {
             reason: "self",
             host: "remote",
             ip: "100.64.0.2",
+            version: "test",
             sourceRoot: "/repo/remote-openclaw",
             gitCommit: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
             gitDirty: "true",
@@ -390,6 +392,55 @@ describe("gateway-status command", () => {
       (warning) => warning.code === "probe_scope_limited",
     );
     expect(scopeLimitedWarning?.targetIds).toContain("localLoopback");
+  });
+
+  it("treats post-handshake detail timeouts as degraded but reachable", async () => {
+    const { runtime, runtimeLogs, runtimeErrors } = createRuntimeCapture();
+    readBestEffortConfig.mockResolvedValueOnce({
+      gateway: {
+        mode: "local",
+        auth: { mode: "token", token: "ltok" },
+      },
+    } as never);
+    probeGateway.mockResolvedValueOnce({
+      ok: true,
+      url: "ws://127.0.0.1:18789",
+      connectLatencyMs: 51,
+      error: null,
+      detailError: "detail timeout",
+      close: null,
+      health: null,
+      status: null,
+      presence: null,
+      configSnapshot: null,
+    });
+
+    await runGatewayStatus(runtime, { timeout: "1000", json: true });
+
+    expect(runtimeErrors).toHaveLength(0);
+    const parsed = JSON.parse(runtimeLogs.join("\n")) as {
+      ok?: boolean;
+      degraded?: boolean;
+      warnings?: Array<{ code?: string; targetIds?: string[] }>;
+      targets?: Array<{
+        connect?: {
+          ok?: boolean;
+          rpcOk?: boolean;
+          detailError?: string | null;
+        };
+      }>;
+    };
+    expect(parsed.ok).toBe(true);
+    expect(parsed.degraded).toBe(true);
+    expect(parsed.targets?.[0]?.connect).toMatchObject({
+      ok: true,
+      rpcOk: true,
+      detailError: "detail timeout",
+    });
+    const detailWarning = parsed.warnings?.find(
+      (warning) => warning.code === "probe_detail_unavailable",
+    );
+    expect(detailWarning?.targetIds).toContain("localLoopback");
   });
 
   it("suppresses unresolved SecretRef auth warnings when probe is reachable", async () => {

@@ -357,6 +357,84 @@ const writeBuildStamp = (deps) => {
 
 const shouldSkipCleanWatchRuntimeSync = (deps) => deps.env.OPENCLAW_WATCH_MODE === "1";
 
+const readRuntimeSyncStamp = (deps) => {
+  const mtime = statMtime(deps.runtimeSyncStampPath, deps.fs);
+  if (mtime == null) {
+    return { mtime: null, head: null };
+  }
+  try {
+    const raw = deps.fs.readFileSync(deps.runtimeSyncStampPath, "utf8").trim();
+    if (!raw.startsWith("{")) {
+      return { mtime, head: null };
+    }
+    const parsed = JSON.parse(raw);
+    const head = typeof parsed?.head === "string" && parsed.head.trim() ? parsed.head.trim() : null;
+    return { mtime, head };
+  } catch {
+    return { mtime, head: null };
+  }
+};
+
+const isExcludedRuntimeSyncPath = (filePath, sourceRoot, sourceRootName) => {
+  const relativePath = normalizePath(path.relative(sourceRoot, filePath));
+  if (relativePath.startsWith("..")) {
+    return false;
+  }
+  if (relativePath.split("/").includes("node_modules")) {
+    return true;
+  }
+  if (sourceRootName === "src") {
+    return isExcludedSource(filePath, sourceRoot, sourceRootName);
+  }
+  return false;
+};
+
+const hasRuntimeSyncInputMtimeChanged = (stampMtime, deps) => {
+  let latestRuntimeInputMtime = null;
+  for (const sourceRoot of deps.sourceRoots) {
+    const sourceMtime = findLatestMtime(
+      sourceRoot.path,
+      (candidate) => isExcludedRuntimeSyncPath(candidate, sourceRoot.path, sourceRoot.name),
+      deps,
+    );
+    if (
+      sourceMtime != null &&
+      (latestRuntimeInputMtime == null || sourceMtime > latestRuntimeInputMtime)
+    ) {
+      latestRuntimeInputMtime = sourceMtime;
+    }
+  }
+  return latestRuntimeInputMtime != null && latestRuntimeInputMtime > stampMtime;
+};
+
+const shouldSyncRuntimeArtifacts = (deps) => {
+  if (deps.env.OPENCLAW_FORCE_RUNTIME_SYNC === "1") {
+    return true;
+  }
+  const stamp = readRuntimeSyncStamp(deps);
+  if (stamp.mtime == null) {
+    return true;
+  }
+  const currentHead = resolveGitHead(deps);
+  if (currentHead && (!stamp.head || currentHead !== stamp.head)) {
+    return true;
+  }
+  return hasRuntimeSyncInputMtimeChanged(stamp.mtime, deps);
+};
+
+const writeRuntimeSyncStamp = (deps) => {
+  try {
+    const head = resolveGitHead(deps);
+    deps.fs.mkdirSync(deps.distRoot, { recursive: true });
+    deps.fs.writeFileSync(
+      deps.runtimeSyncStampPath,
+      `${JSON.stringify({ syncedAt: Date.now(), ...(head ? { head } : {}) })}\n`,
+    );
+  } catch (error) {
+    logRunner(`Failed to write runtime sync stamp: ${error?.message ?? "unknown error"}`, deps);
+  }
+};
+
 export async function runNodeMain(params = {}) {
   const deps = {
     spawn: params.spawn ?? spawn,
@@ -374,6 +452,7 @@ export async function runNodeMain(params = {}) {
   deps.distRoot = path.join(deps.cwd, "dist");
   deps.distEntry = path.join(deps.distRoot, "/entry.js");
   deps.buildStampPath = path.join(deps.distRoot, ".buildstamp");
+  deps.runtimeSyncStampPath = path.join(deps.distRoot, ".runtime-postbuildstamp");
   deps.sourceRoots = runNodeSourceRoots.map((sourceRoot) => ({
     name: sourceRoot,
     path: path.join(deps.cwd, sourceRoot),
@@ -382,8 +461,11 @@ export async function runNodeMain(params = {}) {
 
   const buildRequirement = resolveBuildRequirement(deps);
   if (!buildRequirement.shouldBuild) {
-    if (!shouldSkipCleanWatchRuntimeSync(deps) && !syncRuntimeArtifacts(deps)) {
-      return 1;
+    if (!shouldSkipCleanWatchRuntimeSync(deps) && shouldSyncRuntimeArtifacts(deps)) {
+      if (!syncRuntimeArtifacts(deps)) {
+        return 1;
+      }
+      writeRuntimeSyncStamp(deps);
     }
     return await runOpenClaw(deps);
   }
@@ -413,6 +495,7 @@ export async function runNodeMain(params = {}) {
   if (!syncRuntimeArtifacts(deps)) {
     return 1;
   }
+  writeRuntimeSyncStamp(deps);
   writeBuildStamp(deps);
   return await runOpenClaw(deps);
 }

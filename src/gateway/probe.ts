@@ -22,6 +22,7 @@ export type GatewayProbeResult = {
   url: string;
   connectLatencyMs: number | null;
   error: string | null;
+  detailError?: string | null;
   close: GatewayProbeClose | null;
   health: unknown;
   status: unknown;
@@ -34,6 +35,10 @@ export const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 export function clampProbeTimeoutMs(timeoutMs: number): number {
   return Math.min(MAX_TIMER_DELAY_MS, Math.max(MIN_PROBE_TIMEOUT_MS, timeoutMs));
+}
+
+function isScopeLimitedDetailError(error: string): boolean {
+  return /\bmissing scope:\s*[a-z0-9._-]+/i.test(error);
 }
 
 function formatProbeCloseError(close: GatewayProbeClose): string {
@@ -122,6 +127,7 @@ export async function probeGateway(opts: {
             ok: false,
             connectLatencyMs,
             error: formatProbeCloseError(close),
+            detailError: null,
             close,
             health: null,
             status: null,
@@ -137,6 +143,7 @@ export async function probeGateway(opts: {
             ok: true,
             connectLatencyMs,
             error: null,
+            detailError: null,
             close,
             health: null,
             status: null,
@@ -149,9 +156,10 @@ export async function probeGateway(opts: {
         // downgrade the probe to "unreachable". Give detail fetching its own budget.
         armProbeTimer(() => {
           settle({
-            ok: false,
+            ok: true,
             connectLatencyMs,
-            error: "timeout",
+            error: null,
+            detailError: "detail timeout",
             close,
             health: null,
             status: null,
@@ -166,6 +174,7 @@ export async function probeGateway(opts: {
               ok: true,
               connectLatencyMs,
               error: null,
+              detailError: null,
               close,
               health: null,
               status: null,
@@ -184,6 +193,7 @@ export async function probeGateway(opts: {
             ok: true,
             connectLatencyMs,
             error: null,
+            detailError: null,
             close,
             health,
             status,
@@ -191,10 +201,13 @@ export async function probeGateway(opts: {
             configSnapshot,
           });
         } catch (err) {
+          const detailError = formatErrorMessage(err);
+          const scopeLimited = isScopeLimitedDetailError(detailError);
           settle({
-            ok: false,
+            ok: !scopeLimited,
             connectLatencyMs,
-            error: formatErrorMessage(err),
+            error: scopeLimited ? detailError : null,
+            detailError: scopeLimited ? null : detailError,
             close,
             health: null,
             status: null,
@@ -210,6 +223,7 @@ export async function probeGateway(opts: {
         ok: false,
         connectLatencyMs,
         error: connectError ? `connect failed: ${connectError}` : "timeout",
+        detailError: null,
         close,
         health: null,
         status: null,
